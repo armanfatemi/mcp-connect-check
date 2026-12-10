@@ -71,7 +71,33 @@ export const SOURCES = {
     'https://github.com/anthropics/claude-ai-mcp/issues/1301',
     'Authorization server issuer has a path; client stops after metadata fetch.',
   ),
+  ipv4Only: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1121',
+    'A host with only an AAAA record fails with "Couldn\'t reach the MCP server"; claude.ai egress is IPv4-only.',
+  ),
+  tokenContentType: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/176',
+    'Token exchange fails because the server accepts only JSON; Claude sends application/x-www-form-urlencoded (RFC 6749).',
+  ),
 } as const satisfies Record<string, Source>;
+
+/** The issue threads behind each step, cited when a finding names none of its own. */
+export const STEP_SOURCES: Record<string, SourceKey[]> = {
+  reach: ['ipv4Only'],
+  firewall: ['wafClaudeUser', 'wafMozilla'],
+  transport: ['legacySse'],
+  'auth.challenge': ['pathSpecificPrm'],
+  'auth.resource': ['resourceTrailingSlash', 'pathSpecificPrm'],
+  'auth.server': ['issuerMismatchCodex', 'asPathMetadata'],
+  register: ['cannotRegister', 'pathSpecificPrm'],
+  redirect: ['loopbackHost'],
+  authorize: ['hardcodedAuthorize'],
+  token: ['tokenContentType'],
+  refresh: ['noRefresh', 'refreshDaily'],
+  initialize: ['wafClaudeUser'],
+  'tools.list': ['toolsListNeverSent'],
+  capabilities: ['capabilityNotHonoured'],
+};
 
 export type SourceKey = keyof typeof SOURCES;
 

@@ -126,4 +126,18 @@ export const FIXTURES: Fixture[] = [
     expectFail: 'auth.server',
     source: 'https://developers.openai.com/apps-sdk/build/auth',
   },
+  {
+    name: 'MCP URL redirects to another host',
+    faults: ['redirectToOtherHost'],
+    host: 'claude',
+    expectFail: 'reach',
+    source: 'https://claude.com/docs/connectors/building/troubleshooting',
+  },
+  {
+    name: 'token endpoint accepts only JSON',
+    faults: ['tokenJsonOnly'],
+    host: 'claude',
+    expectFail: 'token',
+    source: 'https://github.com/anthropics/claude-ai-mcp/issues/176',
+  },
 ];

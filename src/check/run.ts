@@ -179,6 +179,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
           why: `${c.host.short} connects from the host's own servers over the public internet and rejects any hostname with a private, loopback or carrier-grade NAT address. Your logs will show nothing.`,
           fix: 'Expose the server on a publicly routable address (cloud host, public reverse proxy or tunnel). If you use split-horizon DNS, check what public DNS returns.',
           hosts: HOSTED,
+          sources: src('ipv4Only'),
           docs: [DOCS.claudeTroubleshooting],
           evidence,
         };
@@ -191,6 +192,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
           why: 'Claude connectors are IPv4-only; an AAAA-only hostname cannot be reached.',
           fix: 'Publish an A record.',
           hosts: ['claude'],
+          sources: src('ipv4Only'),
           docs: [DOCS.claudeTroubleshooting],
           evidence,
         };
@@ -884,6 +886,20 @@ async function stepToken(c: Ctx): Promise<Finding> {
       why: 'Hosts send token and refresh requests form-encoded (RFC 6749). Frameworks that parse only JSON answer 415.',
       fix: 'Register a form-urlencoded body parser on /token (keep JSON for /register).',
       hosts: ALL_HOSTS,
+      sources: src('tokenContentType'),
+      docs: [DOCS.claudeAuth],
+      evidence,
+    };
+  }
+  if (r.status !== 200 && /content.?type|application\/json/i.test(String(j?.error_description ?? r.text))) {
+    return {
+      step,
+      status: 'fail',
+      summary: `The token endpoint rejects the form-encoded request hosts send: ${String(j?.error_description ?? r.text).slice(0, 160)}.`,
+      why: 'RFC 6749 requires application/x-www-form-urlencoded at the token endpoint, and Claude, ChatGPT and the SDKs send exactly that. Consent succeeds, then nothing happens.',
+      fix: 'Accept application/x-www-form-urlencoded on /token (JSON only for /register).',
+      hosts: ALL_HOSTS,
+      sources: src('tokenContentType'),
       docs: [DOCS.claudeAuth],
       evidence,
     };
@@ -1140,10 +1156,13 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
       findings.push({ step: id, status: 'skip', summary: 'No sign-in required.' });
       continue;
     }
-    if (id === 'redirect' && c.noRegister && c.clientMode === 'dcr') {
-      findings.push(await fn(c));
+    if (id === 'redirect' && c.noRegister) {
       verdict = 'stopped';
-      findings.push({ step: 'authorize', status: 'stop', summary: 'Stopped: no client was registered (--no-register), so sign-in cannot be tested.' });
+      findings.push({
+        step: 'redirect',
+        status: 'stop',
+        summary: 'Stopped before registration and sign-in (--no-register): discovery checks only.',
+      });
       break;
     }
     let f: Finding;

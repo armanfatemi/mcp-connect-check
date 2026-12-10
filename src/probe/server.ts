@@ -20,7 +20,9 @@ export type Fault =
   | 'noResourceMetadataParam' // 401 without resource_metadata; PRM only at path-specific URI (claude-ai-mcp#1212)
   | 'resourceMismatch' // PRM resource has a trailing slash the client did not use (claude-code#52871)
   | 'modernOnly' // rejects legacy initialize (2026-07-28 only)
-  | 'noPkceAdvertised'; // AS metadata lacks code_challenge_methods_supported
+  | 'noPkceAdvertised' // AS metadata lacks code_challenge_methods_supported
+  | 'redirectToOtherHost' // MCP URL redirects to another hostname (Claude troubleshooting docs)
+  | 'tokenJsonOnly'; // token endpoint rejects form-encoded bodies (claude-ai-mcp#176)
 
 export interface LogEntry {
   seq: number;
@@ -184,6 +186,13 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         return finish(403, undefined, 'blocked by simulated WAF (User-Agent rule)');
       }
 
+      if (faults.has('redirectToOtherHost') && url.pathname === mcpPath) {
+        const target = base.replace('127.0.0.1', 'localhost') + mcpPath;
+        res.writeHead(307, { location: target });
+        res.end();
+        return finish(307, { location: target }, 'redirect to another host');
+      }
+
       // --- OAuth discovery ---
       if (auth && req.method === 'GET' && url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
         const pathSpecific = url.pathname === `/.well-known/oauth-protected-resource${mcpPath}`;
@@ -275,6 +284,9 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       }
 
       // --- Token endpoint ---
+      if (auth && req.method === 'POST' && url.pathname === '/token' && faults.has('tokenJsonOnly') && !String(req.headers['content-type']).includes('json')) {
+        return json(400, { error: 'invalid_request', error_description: 'Content-Type is required. Allowed types: application/json' });
+      }
       if (auth && req.method === 'POST' && url.pathname === '/token') {
         const issue = (client_id: string) => {
           const access_token = rand();
