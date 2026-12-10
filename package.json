@@ -2,6 +2,14 @@
   "name": "mcp-connect-check",
   "version": "0.1.0",
   "description": "Find out why Claude, ChatGPT, Cursor, VS Code or Codex will not connect to your remote MCP server.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/armanfatemi/mcp-connect-check.git"
+  },
+  "homepage": "https://github.com/armanfatemi/mcp-connect-check#readme",
+  "bugs": {
+    "url": "https://github.com/armanfatemi/mcp-connect-check/issues"
+  },
   "type": "module",
   "bin": {
     "mcp-connect-check": "dist/cli.js"

@@ -1,8 +1,8 @@
 # Handback: mcp-connect-check v1
 
 Built 2026-12-09 from `brainstorm/handoffs/A-mcp-connection-debugger.md`.
-Folder: `brainstorm/mcp-connect-check` (local git only; nothing pushed or
-published).
+Folder: `brainstorm/mcp-connect-check`. Pushed to GitHub as
+`armanfatemi/mcp-connect-check` at the owner's request; not on npm.
 
 ## What works
 
@@ -64,17 +64,17 @@ with a fixture; see decision 21.
   agents, the CIMD URL and the protocol versions, and replace the
   placeholders in `src/hosts.ts`.
 - Run it against your own remote MCP server, with sign-in, in each host.
-- Choose the name, the licence (package.json says MIT; there is no LICENSE
-  file), remove `"private": true`, and publish to npm.
+- Remove `"private": true` and publish to npm (the name is free as of
+  2026-12-09; MIT licence is in `LICENSE`).
 - Post in the issue threads where people are stuck. The README's step
   table links each one.
 
 ## Name ideas
 
-`mcp-connect-check` is the working name. Alternatives that say what it does
-for the stuck developer: `why-wont-it-connect`, `mcp-host-check`,
-`connector-doctor`, `mcp-preflight`. `mcp-preflight` is short and matches
-the "run before you file an issue" use; check npm for collisions first.
+Kept `mcp-connect-check`. `mcp-preflight` was considered and dropped: the
+npm name belongs to an unrelated MCP scanner. Other ideas, if you rename
+later (check npm first): `why-wont-it-connect`, `mcp-host-check`,
+`connector-doctor`.
 
 ## Risks to watch
 

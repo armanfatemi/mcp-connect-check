@@ -3,10 +3,10 @@
 Every call made during the build, newest last. The owner opted out of
 step-by-step questions, so these were made without asking.
 
-1. **Folder.** The handoff named `/Users/arman/Documents/GitHub/mcp-connect-check`.
+1. **Folder.** The handoff named a top-level `mcp-connect-check` folder.
    The owner asked mid-run for a subfolder of `brainstorm/` instead, because
    two more projects will run there. Built in
-   `/Users/arman/Documents/GitHub/brainstorm/mcp-connect-check`, with its own
+   `brainstorm/mcp-connect-check`, with its own
    local git repository.
 2. **No signed-in GitHub access.** `gh` is signed in as the owner. The rules
    forbid using the owner's tokens, so source issues were read with
@@ -115,3 +115,11 @@ step-by-step questions, so these were made without asking.
       applies to Claude only; DNS lookups time out.
     - `resources/templates/list` answering -32601 is a warning, since no host
       is known to fail on it.
+22. **Name and repository (owner's call, 2026-12-09).** The owner first
+    chose `mcp-preflight`, but that npm name belongs to an unrelated MCP
+    scanner, so `npx mcp-preflight` would run someone else's code. The name
+    stays `mcp-connect-check` (free on npm and GitHub). Published as a public
+    GitHub repository under the owner's account, overriding the handoff's
+    local-only rule at the owner's request. `"private": true` stays in
+    package.json until the owner publishes to npm. CI runs typecheck and tests on Node 24; `main` takes
+    changes through pull requests with CI passing (owner may bypass).
