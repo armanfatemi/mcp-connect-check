@@ -26,7 +26,7 @@ test('failures cite only confirmed sources, and every failing fixture cites at l
   for (const fx of FIXTURES.filter((f) => f.expectFail)) {
     const probe = await startProbe({ faults: fx.faults, auth: fx.auth ?? true });
     try {
-      const report = await runCheck(probe.url, { host: fx.host, allowLocal: true, timeoutMs: 1500 });
+      const report = await runCheck(fx.enterBareOrigin ? probe.base : probe.url, { host: fx.host, allowLocal: true, timeoutMs: 1500 });
       for (const f of report.findings) for (const u of f.sources ?? []) assert.ok(known.has(u), `${fx.name}: unconfirmed source ${u}`);
       const failing = report.findings.at(-1)!;
       if (fx.source.startsWith('https://github.com/')) {

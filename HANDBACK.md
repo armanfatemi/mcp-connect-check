@@ -11,10 +11,11 @@ published).
   first failure, with why, fix, the hosts affected, and the issue thread.
   Profiles: `claude` (default), `claude-code`, `chatgpt`, `cursor`,
   `vscode`, `codex`. Zero runtime dependencies.
-- **Fixtures and tests.** 16 failing fixtures (all eight required, plus
-  eight more) and two healthy references. `npm test` runs 24 tests: each
-  fixture must fail at the right step and give a fix; healthy servers must
-  report clean with no warnings; record mode must capture a real SDK client
+- **Fixtures and tests.** 21 failing fixtures (all eight required, plus
+  13 more) and 7 that must pass (healthy servers, and edge cases that are
+  warnings only). `npm test` runs 34 tests: each fixture must fail at the
+  right step and give a fix; clean fixtures must report exactly the
+  expected warnings; record mode must capture a real SDK client
   session and redact secrets; every step must cite a confirmed issue.
 - **Record mode.** `node src/cli.ts record` runs a probe MCP server with
   its own auto-consent OAuth server and writes `transcript.md` and
@@ -25,6 +26,11 @@ published).
   today. DeepWiki passed the full authless sequence.
 
 Definition of done: items 1 to 6 met. See `PROGRESS.md`.
+
+An independent review found ten correctness problems (false positives on
+root URLs, Entra-style metadata without `code_challenge_methods_supported`,
+held-open SSE bodies, and misattributed steps). All ten are fixed, each
+with a fixture; see decision 21.
 
 ## What is inferred or unverified
 

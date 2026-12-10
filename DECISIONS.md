@@ -43,7 +43,8 @@ step-by-step questions, so these were made without asking.
    "no real account" true.
 10. **Registration side effect.** The `redirect` step performs a real dynamic
     client registration on the user's own server, as the host would. This is
-    disclosed in the output; `--no-register` skips it.
+    disclosed in the output; `--no-register` skips it (and, per decision 17,
+    the authorization request too).
 11. **A `claude-code` profile was added** beyond the five hosts named in the
     handoff. The loopback-redirect evidence (claude-code#91846) is about
     Claude Code, and Claude's docs say a connector's authorization server
@@ -85,3 +86,32 @@ step-by-step questions, so these were made without asking.
     cannot be tested from outside the host's network.
 20. **`"private": true` in package.json** so that nothing can be published by
     accident. Removing it is the owner's call, along with the name.
+21. **Independent review, then fixes.** A reviewer agent read the engine
+    cold and found ten problems; I confirmed the two most serious myself
+    (Microsoft Entra's v2 discovery document has no
+    `code_challenge_methods_supported`; a root URL failed the resource check
+    because Node adds a trailing slash). Changes, each with a fixture:
+    - `resource` is matched against the URL exactly as typed. Claude keeps
+      the exact rule it documents; other hosts get a warning for a trailing
+      slash or a same-origin shorter path, which the official SDK accepts.
+    - A missing `code_challenge_methods_supported` fails only for ChatGPT,
+      which documents refusing it; elsewhere it is a warning. Listing
+      methods without S256 still fails everywhere.
+    - A broken `resource_metadata` pointer fails instead of silently
+      falling back to well-known paths, as the SDK does not fall back.
+    - A 403 on discovery documents that goes away with a neutral user agent
+      is reported as a firewall on the authorization server.
+    - JSON-RPC errors on `initialize` are read whatever the HTTP status.
+    - A response whose headers arrive but whose body is held is reported as
+      such (proxy buffering), not as "no response". Requests stop reading
+      once the JSON-RPC answer arrives, so servers that keep SSE open no
+      longer cost 30 seconds.
+    - Identity-provider HTML error pages about the redirect URI are read
+      (tags stripped) and named as `redirect` failures.
+    - Registration errors that are not about the redirect are named
+      `register`, with a registration fix.
+    - Same-host 307/308 redirects are a warning and the check follows them;
+      plain http to loopback is allowed for local hosts; the IPv4-only rule
+      applies to Claude only; DNS lookups time out.
+    - `resources/templates/list` answering -32601 is a warning, since no host
+      is known to fail on it.

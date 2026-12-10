@@ -13,6 +13,14 @@ export interface Fixture {
   source: string;
   required?: boolean; // one of the eight failures the definition of done names
   mcpPath?: string;
+  /** Enter the URL as the bare origin (no trailing slash), as users type it. */
+  enterBareOrigin?: boolean;
+  /** For a clean fixture: the one step allowed (and required) to warn. */
+  expectWarn?: StepId;
+  /** The failing or warning finding's summary must match. */
+  expectText?: RegExp;
+  /** Fail if the run takes longer than this. */
+  maxMs?: number;
 }
 
 export const FIXTURES: Fixture[] = [
@@ -139,5 +147,72 @@ export const FIXTURES: Fixture[] = [
     host: 'claude',
     expectFail: 'token',
     source: 'https://github.com/anthropics/claude-ai-mcp/issues/176',
+  },
+  // Added after the independent review (false positives and wrong steps).
+  { name: 'healthy server at the root URL', faults: [], mcpPath: '/', enterBareOrigin: true, host: 'claude', expectFail: null, source: '-' },
+  {
+    name: 'PKCE field absent from metadata (Entra-style), Claude',
+    faults: ['noPkceAdvertised'],
+    host: 'claude',
+    expectFail: null,
+    expectWarn: 'auth.server',
+    source: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration',
+  },
+  { name: 'healthy server that leaves SSE streams open', faults: ['sseHoldOpen'], auth: false, host: 'claude', expectFail: null, source: '-', maxMs: 3000 },
+  {
+    name: 'same-host redirect /mcp -> /mcp/',
+    faults: ['redirectSameHost'],
+    host: 'claude',
+    expectFail: null,
+    expectWarn: 'reach',
+    source: 'https://claude.com/docs/connectors/building/troubleshooting',
+  },
+  {
+    name: 'advertises resources but not resources/templates/list',
+    faults: ['resourceTemplatesMissing'],
+    auth: false,
+    host: 'claude',
+    expectFail: null,
+    expectWarn: 'capabilities',
+    source: 'https://github.com/tableau/tableau-mcp/issues/1326',
+  },
+  {
+    name: 'resource_metadata pointer returns 404',
+    faults: ['brokenResourceMetadataPointer'],
+    host: 'claude',
+    expectFail: 'auth.resource',
+    source: 'https://github.com/anthropics/claude-ai-mcp/issues/1212',
+  },
+  {
+    name: 'registration endpoint errors (not a redirect problem)',
+    faults: ['registrationBroken'],
+    host: 'cursor',
+    expectFail: 'register',
+    expectText: /registration/i,
+    source: 'https://github.com/anthropics/claude-ai-mcp/issues/705',
+  },
+  {
+    name: 'IdP shows a 200 HTML error page for the redirect URI',
+    faults: ['authorizeHtmlRedirectError'],
+    host: 'claude',
+    expectFail: 'redirect',
+    source: 'https://github.com/anthropics/claude-code/issues/91846',
+  },
+  {
+    name: 'WAF blocks the host user agent on the authorization server only',
+    faults: ['blockOAuthUserAgent'],
+    host: 'claude',
+    expectFail: 'auth.server',
+    expectText: /firewall|user agent/i,
+    source: 'https://github.com/anthropics/claude-ai-mcp/issues/1320',
+  },
+  {
+    name: 'modern-only server rejects initialize with HTTP 200 and -32022',
+    faults: ['modernOnly200'],
+    auth: false,
+    host: 'claude',
+    expectFail: 'transport',
+    expectText: /protocol version/i,
+    source: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning',
   },
 ];

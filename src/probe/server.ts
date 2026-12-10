@@ -22,7 +22,15 @@ export type Fault =
   | 'modernOnly' // rejects legacy initialize (2026-07-28 only)
   | 'noPkceAdvertised' // AS metadata lacks code_challenge_methods_supported
   | 'redirectToOtherHost' // MCP URL redirects to another hostname (Claude troubleshooting docs)
-  | 'tokenJsonOnly'; // token endpoint rejects form-encoded bodies (claude-ai-mcp#176)
+  | 'tokenJsonOnly' // token endpoint rejects form-encoded bodies (claude-ai-mcp#176)
+  | 'brokenResourceMetadataPointer' // 401 points resource_metadata at a URL that 404s
+  | 'registrationBroken' // registration endpoint answers 500
+  | 'authorizeHtmlRedirectError' // IdP shows a 200 HTML error page for an unknown redirect_uri
+  | 'blockOAuthUserAgent' // WAF returns 403 to python-httpx on OAuth/discovery paths only
+  | 'sseHoldOpen' // answers requests over SSE and keeps the stream open afterwards
+  | 'modernOnly200' // rejects legacy initialize with HTTP 200 and a -32022 JSON-RPC error
+  | 'redirectSameHost' // /mcp answers 307 to /mcp/ on the same host
+  | 'resourceTemplatesMissing'; // advertises resources; resources/templates/list -> -32601
 
 export interface LogEntry {
   seq: number;
@@ -118,8 +126,12 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
 
   let base = '';
   const issuer = () => (faults.has('issuerMismatch') ? `${base}/oauth` : base);
-  const resourceUrl = () => `${base}${mcpPath}` + (faults.has('resourceMismatch') ? '/' : '');
-  const prmUrl = () => `${base}/.well-known/oauth-protected-resource${mcpPath}`;
+  const pathSuffix = mcpPath === '/' ? '' : mcpPath;
+  const resourceUrl = () => `${base}${pathSuffix}` + (faults.has('resourceMismatch') ? '/' : '');
+  const prmUrl = () =>
+    faults.has('brokenResourceMetadataPointer')
+      ? `${base}/metadata/missing.json`
+      : `${base}/.well-known/oauth-protected-resource${pathSuffix}`;
 
   const redirectAllowed = (uri: string): boolean => {
     let u: URL;
@@ -193,9 +205,24 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         return finish(307, { location: target }, 'redirect to another host');
       }
 
+      if (
+        faults.has('blockOAuthUserAgent') &&
+        /python-httpx/i.test(String(req.headers['user-agent'] ?? '')) &&
+        (url.pathname.startsWith('/.well-known/oauth-authorization-server') || url.pathname.startsWith('/.well-known/openid-configuration') || url.pathname === '/register' || url.pathname === '/token')
+      ) {
+        res.writeHead(403, { 'content-type': 'text/html' });
+        res.end('<html><body>Access denied</body></html>');
+        return finish(403, undefined, 'blocked by simulated WAF on the authorization server');
+      }
+      if (faults.has('redirectSameHost') && url.pathname === mcpPath) {
+        res.writeHead(307, { location: `${base}${mcpPath}/` });
+        res.end();
+        return finish(307, { location: `${base}${mcpPath}/` }, 'same-host redirect');
+      }
+
       // --- OAuth discovery ---
       if (auth && req.method === 'GET' && url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
-        const pathSpecific = url.pathname === `/.well-known/oauth-protected-resource${mcpPath}`;
+        const pathSpecific = url.pathname === `/.well-known/oauth-protected-resource${pathSuffix}`;
         if (faults.has('noResourceMetadataParam') && !pathSpecific) return json(404, { error: 'not_found' });
         return json(200, {
           resource: resourceUrl(),
@@ -233,6 +260,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       // --- Dynamic client registration ---
       if (auth && req.method === 'POST' && url.pathname === '/register') {
         if (faults.has('noRegistration')) return json(404, { error: 'not_found' });
+        if (faults.has('registrationBroken')) return json(500, { error: 'server_error', error_description: 'database unavailable' });
         const b = (body ?? {}) as { redirect_uris?: string[]; token_endpoint_auth_method?: string };
         const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris : [];
         if (uris.length === 0) return json(400, { error: 'invalid_redirect_uri', error_description: 'redirect_uris required' });
@@ -263,6 +291,11 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         const client = clients.get(p.client_id ?? '');
         if (!client && !(isCimd && !faults.has('noRegistration'))) {
           return json(400, { error: 'invalid_client', error_description: 'unknown client_id' });
+        }
+        if (faults.has('authorizeHtmlRedirectError') && p.redirect_uri !== 'https://app.example.com/oauth/callback') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<html><head><title>Sign in</title></head><body><div class="logo">Example IdP</div><div class="error"><h2>Something went wrong</h2><p>Invalid parameter: redirect_uri is not registered for this application.</p></div></body></html>');
+          return finish(200, undefined, 'HTML error page');
         }
         if (!p.redirect_uri || !redirectAllowed(p.redirect_uri) || (client && !client.redirect_uris.includes(p.redirect_uri))) {
           return json(400, { error: 'invalid_request', error_description: `redirect_uri not allowed: ${p.redirect_uri}` });
@@ -348,7 +381,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       }
 
       // --- Streamable HTTP MCP endpoint ---
-      if (url.pathname === mcpPath || (faults.has('resourceMismatch') && url.pathname === mcpPath + '/')) {
+      if (url.pathname === mcpPath || ((faults.has('resourceMismatch') || faults.has('redirectSameHost')) && url.pathname === mcpPath + '/')) {
         if (req.method !== 'POST') {
           res.writeHead(405, { allow: 'POST' });
           res.end();
@@ -367,6 +400,9 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         const msg = body as JsonRpc;
         if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {
           return json(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+        }
+        if (faults.has('modernOnly200') && msg.method === 'initialize') {
+          return json(200, { jsonrpc: '2.0', id: msg.id ?? null, error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2026-07-28'] } } });
         }
         if (faults.has('modernOnly') && msg.method === 'initialize') {
           return json(400, {
@@ -393,6 +429,12 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           sessions.add(sid);
           headers['mcp-session-id'] = sid;
         }
+        if (faults.has('sseHoldOpen')) {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', ...headers });
+          res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+          req.socket.setTimeout(0);
+          return finish(200, reply, 'SSE stream left open');
+        }
         return json(200, reply, headers);
       }
 
@@ -414,6 +456,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         const supported = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
         const capabilities: Record<string, unknown> = { tools: { listChanged: false } };
         if (faults.has('promptsAdvertisedNotHonoured')) capabilities.prompts = {};
+        if (faults.has('resourceTemplatesMissing')) capabilities.resources = {};
         return ok({
           protocolVersion: supported.includes(requested) ? requested : '2025-11-25',
           capabilities,
@@ -430,6 +473,9 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         if (p?.name === 'add') return ok({ content: [{ type: 'text', text: String(Number(p.arguments?.a) + Number(p.arguments?.b)) }] });
         return err(-32602, `Unknown tool: ${p?.name}`);
       }
+      case 'resources/list':
+        if (faults.has('resourceTemplatesMissing')) return ok({ resources: [] });
+        return err(-32601, 'Method not found');
       default:
         return err(-32601, 'Method not found');
     }
@@ -439,7 +485,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
   const addr = server.address() as AddressInfo;
   base = opts.publicBase?.replace(/\/$/, '') ?? `http://${opts.host ?? '127.0.0.1'}:${addr.port}`;
   return {
-    url: `${base}${mcpPath}`,
+    url: `${base}${pathSuffix || '/'}`,
     base,
     log,
     close: () =>

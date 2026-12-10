@@ -12,6 +12,8 @@ export interface HttpResult {
   contentType: string;
   text: string;
   ms: number;
+  /** Headers arrived but the body did not finish before the timeout. */
+  bodyTimedOut?: boolean;
   error?: { code: string; message: string };
 }
 
@@ -48,6 +50,7 @@ export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
     });
     const contentType = res.headers.get('content-type') ?? '';
     let text = '';
+    let bodyTimedOut = false;
     if (res.body) {
       const reader = res.body.getReader();
       const dec = new TextDecoder();
@@ -67,13 +70,13 @@ export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
           if (contentType.includes('text/event-stream') && o.rpcId !== undefined && findRpc(parseSse(text), o.rpcId)) break;
           if (text.length > 2_000_000) break;
         }
-      } catch (e) {
-        if (!text) throw e;
+      } catch {
+        bodyTimedOut = true;
       } finally {
         reader.cancel().catch(() => {});
       }
     }
-    return { ok: true, status: res.status, headers: res.headers, contentType, text, ms: Date.now() - t0 };
+    return { ok: true, status: res.status, headers: res.headers, contentType, text, ms: Date.now() - t0, bodyTimedOut };
   } catch (e) {
     return { ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error: errCode(e) };
   } finally {

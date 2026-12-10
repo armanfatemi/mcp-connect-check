@@ -87,20 +87,20 @@ issue they came from.
 
 | Step | Fails when | Issue it came from |
 |---|---|---|
-| `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token) | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121) |
+| `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token). A same-host 307/308 is a warning | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121) |
 | `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244) |
-| `transport` | Legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; POST answers neither 200 nor 401 | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
+| `transport` | Legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401 | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
-| `auth.resource` | No protected resource metadata; `resource` differs from the URL, even by a trailing slash | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
-| `auth.server` | No authorization server metadata; issuer differs from `authorization_servers`; no S256 PKCE | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301) |
-| `register` | No dynamic registration and no usable client ID metadata document | [claude-ai-mcp#705](https://github.com/anthropics/claude-ai-mcp/issues/705) |
-| `redirect` | The host's redirect URI is not allowed (claude.ai callback; `localhost` vs `127.0.0.1`) | [claude-code#91846](https://github.com/anthropics/claude-code/issues/91846) |
+| `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` differs from the URL you enter (exact for Claude; a trailing slash or shorter path is a warning for SDK-based hosts) | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
+| `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT) | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301) |
+| `register` | No dynamic registration and no usable client ID metadata document; the registration endpoint errors | [claude-ai-mcp#705](https://github.com/anthropics/claude-ai-mcp/issues/705) |
+| `redirect` | The host's redirect URI is not allowed (claude.ai callback; `localhost` vs `127.0.0.1`), including IdP error pages | [claude-code#91846](https://github.com/anthropics/claude-code/issues/91846) |
 | `authorize` | The authorization endpoint errors or 404s | [claude-ai-mcp#962](https://github.com/anthropics/claude-ai-mcp/issues/962) |
 | `token` | The token endpoint rejects form-encoded requests, or the code exchange fails | [claude-ai-mcp#176](https://github.com/anthropics/claude-ai-mcp/issues/176) |
 | `refresh` | Tokens expire and no refresh token is issued; refresh demands a secret from a public client | [claude-code#65036](https://github.com/anthropics/claude-code/issues/65036), [claude-ai-mcp#1237](https://github.com/anthropics/claude-ai-mcp/issues/1237) |
 | `initialize` | The first authenticated request fails | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320) |
 | `tools.list` | `initialize` works but `tools/list` errors or never answers | [claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214) |
-| `capabilities` | A capability you advertise (prompts, resources) answers "Method not found" | [tableau-mcp#1326](https://github.com/tableau/tableau-mcp/issues/1326) |
+| `capabilities` | A capability you advertise (prompts, resources) answers "Method not found" (`resources/templates/list` is a warning) | [tableau-mcp#1326](https://github.com/tableau/tableau-mcp/issues/1326) |
 
 ## Things to know before you run it
 
@@ -145,7 +145,7 @@ Node 22.18 or later. No runtime dependencies.
 
 ```sh
 npm install
-npm test                 # 24 tests: each fixture must fail at the right step
+npm test                 # 34 tests: each fixture must fail at the right step
 node src/cli.ts <url>    # run from source
 node scripts/demo.ts blockHostUserAgent   # run the CLI against one fixture
 node scripts/capture.ts  # re-record examples/ (set INSPECTOR_BIN for the Inspector)
