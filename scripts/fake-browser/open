@@ -1,0 +1,10 @@
+#!/bin/sh
+# Stand-in for macOS `open`, used only by scripts/capture.ts so that the MCP
+# Inspector's "open the sign-in page" step completes without a real browser.
+# The probe server auto-consents, so following redirects reaches the
+# Inspector's loopback callback with an authorization code.
+for last; do :; done
+case "$last" in
+  http://127.0.0.1:*|http://localhost:*) curl -s -L --max-redirs 5 -o /dev/null "$last" ;;
+  *) echo "fake-browser: refusing non-loopback URL: $last" >&2; exit 1 ;;
+esac

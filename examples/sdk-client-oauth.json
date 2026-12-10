@@ -1,0 +1,514 @@
+[
+  {
+    "seq": 1,
+    "time": "2026-12-10T02:47:12.362Z",
+    "method": "POST",
+    "path": "/mcp",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "content-type": "application/json",
+      "accept": "application/json, text/event-stream",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate",
+      "content-length": "174"
+    },
+    "body": {
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {
+          "name": "mcp-connect-check-capture",
+          "version": "0.1.0"
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 0
+    },
+    "status": 401,
+    "response": {
+      "error": "unauthorized"
+    }
+  },
+  {
+    "seq": 2,
+    "time": "2026-12-10T02:47:12.366Z",
+    "method": "GET",
+    "path": "/.well-known/oauth-protected-resource/mcp",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "mcp-protocol-version": "2025-11-25",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate"
+    },
+    "status": 200,
+    "response": {
+      "resource": "http://127.0.0.1:56261/mcp",
+      "authorization_servers": [
+        "http://127.0.0.1:56261"
+      ],
+      "scopes_supported": [
+        "mcp"
+      ],
+      "bearer_methods_supported": [
+        "header"
+      ]
+    }
+  },
+  {
+    "seq": 3,
+    "time": "2026-12-10T02:47:12.367Z",
+    "method": "GET",
+    "path": "/.well-known/oauth-authorization-server",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "mcp-protocol-version": "2025-11-25",
+      "accept": "application/json",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate"
+    },
+    "status": 200,
+    "response": {
+      "issuer": "http://127.0.0.1:56261",
+      "authorization_endpoint": "http://127.0.0.1:56261/authorize",
+      "token_endpoint": "http://127.0.0.1:56261/token",
+      "response_types_supported": [
+        "code"
+      ],
+      "grant_types_supported": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "token_endpoint_auth_methods_supported": [
+        "none",
+        "client_secret_post"
+      ],
+      "scopes_supported": [
+        "mcp"
+      ],
+      "authorization_response_iss_parameter_supported": true,
+      "code_challenge_methods_supported": [
+        "S256"
+      ],
+      "registration_endpoint": "http://127.0.0.1:56261/register",
+      "client_id_metadata_document_supported": true
+    }
+  },
+  {
+    "seq": 4,
+    "time": "2026-12-10T02:47:12.369Z",
+    "method": "POST",
+    "path": "/register",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "content-type": "application/json",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate",
+      "content-length": "274"
+    },
+    "body": {
+      "client_name": "mcp-connect-check capture (official SDK client)",
+      "redirect_uris": [
+        "http://127.0.0.1:53682/callback"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "response_types": [
+        "code"
+      ],
+      "token_endpoint_auth_method": "none",
+      "application_type": "native",
+      "scope": "mcp"
+    },
+    "status": 201,
+    "response": {
+      "client_name": "mcp-connect-check capture (official SDK client)",
+      "redirect_uris": [
+        "http://127.0.0.1:53682/callback"
+      ],
+      "grant_types": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "response_types": [
+        "code"
+      ],
+      "token_endpoint_auth_method": "none",
+      "application_type": "native",
+      "scope": "mcp",
+      "client_id": "client_O5Bf-AB37QiW",
+      "client_id_issued_at": 1796870832
+    }
+  },
+  {
+    "seq": 5,
+    "time": "2026-12-10T02:47:12.371Z",
+    "method": "GET",
+    "path": "/authorize",
+    "query": {
+      "response_type": "code",
+      "client_id": "client_O5Bf-AB37QiW",
+      "code_challenge": "sKmtNLsJHWxlyDiUcw9B0jJmT9iMf-H7j1PB3Qxa55Q",
+      "code_challenge_method": "S256",
+      "redirect_uri": "http://127.0.0.1:53682/callback",
+      "scope": "mcp",
+      "resource": "http://127.0.0.1:56261/mcp"
+    },
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate"
+    },
+    "status": 302,
+    "response": {
+      "location": "http://127.0.0.1:53682/callback?code=<redacted>&iss=http%3A%2F%2F127.0.0.1%3A56261"
+    },
+    "note": "auto-consent"
+  },
+  {
+    "seq": 6,
+    "time": "2026-12-10T02:47:12.371Z",
+    "method": "GET",
+    "path": "/.well-known/oauth-protected-resource/mcp",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "mcp-protocol-version": "2025-11-25",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate"
+    },
+    "status": 200,
+    "response": {
+      "resource": "http://127.0.0.1:56261/mcp",
+      "authorization_servers": [
+        "http://127.0.0.1:56261"
+      ],
+      "scopes_supported": [
+        "mcp"
+      ],
+      "bearer_methods_supported": [
+        "header"
+      ]
+    }
+  },
+  {
+    "seq": 7,
+    "time": "2026-12-10T02:47:12.372Z",
+    "method": "GET",
+    "path": "/.well-known/oauth-authorization-server",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "mcp-protocol-version": "2025-11-25",
+      "accept": "application/json",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate"
+    },
+    "status": 200,
+    "response": {
+      "issuer": "http://127.0.0.1:56261",
+      "authorization_endpoint": "http://127.0.0.1:56261/authorize",
+      "token_endpoint": "http://127.0.0.1:56261/token",
+      "response_types_supported": [
+        "code"
+      ],
+      "grant_types_supported": [
+        "authorization_code",
+        "refresh_token"
+      ],
+      "token_endpoint_auth_methods_supported": [
+        "none",
+        "client_secret_post"
+      ],
+      "scopes_supported": [
+        "mcp"
+      ],
+      "authorization_response_iss_parameter_supported": true,
+      "code_challenge_methods_supported": [
+        "S256"
+      ],
+      "registration_endpoint": "http://127.0.0.1:56261/register",
+      "client_id_metadata_document_supported": true
+    }
+  },
+  {
+    "seq": 8,
+    "time": "2026-12-10T02:47:12.373Z",
+    "method": "POST",
+    "path": "/token",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "content-type": "application/x-www-form-urlencoded",
+      "accept": "application/json",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate",
+      "content-length": "258"
+    },
+    "body": {
+      "grant_type": "authorization_code",
+      "code": "<redacted 32 chars>",
+      "code_verifier": "<redacted 43 chars>",
+      "redirect_uri": "http://127.0.0.1:53682/callback",
+      "resource": "http://127.0.0.1:56261/mcp",
+      "client_id": "client_O5Bf-AB37QiW"
+    },
+    "status": 200,
+    "response": {
+      "access_token": "<redacted 32 chars>",
+      "token_type": "Bearer",
+      "expires_in": 3600,
+      "scope": "mcp",
+      "refresh_token": "<redacted 32 chars>"
+    }
+  },
+  {
+    "seq": 9,
+    "time": "2026-12-10T02:47:12.374Z",
+    "method": "POST",
+    "path": "/mcp",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "authorization": "Bearer <redacted 32 chars>",
+      "content-type": "application/json",
+      "accept": "application/json, text/event-stream",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate",
+      "content-length": "174"
+    },
+    "body": {
+      "method": "initialize",
+      "params": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {},
+        "clientInfo": {
+          "name": "mcp-connect-check-capture",
+          "version": "0.1.0"
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 0
+    },
+    "status": 200,
+    "response": {
+      "jsonrpc": "2.0",
+      "id": 0,
+      "result": {
+        "protocolVersion": "2025-11-25",
+        "capabilities": {
+          "tools": {
+            "listChanged": false
+          }
+        },
+        "serverInfo": {
+          "name": "mcp-connect-check probe",
+          "version": "0.1.0"
+        }
+      }
+    }
+  },
+  {
+    "seq": 10,
+    "time": "2026-12-10T02:47:12.376Z",
+    "method": "POST",
+    "path": "/mcp",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "authorization": "Bearer <redacted 32 chars>",
+      "mcp-session-id": "opy07bqRMzumoOgL3QLs",
+      "mcp-protocol-version": "2025-11-25",
+      "content-type": "application/json",
+      "accept": "application/json, text/event-stream",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate",
+      "content-length": "54"
+    },
+    "body": {
+      "jsonrpc": "2.0",
+      "method": "notifications/initialized"
+    },
+    "status": 202
+  },
+  {
+    "seq": 11,
+    "time": "2026-12-10T02:47:12.377Z",
+    "method": "GET",
+    "path": "/mcp",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "authorization": "Bearer <redacted 32 chars>",
+      "mcp-session-id": "opy07bqRMzumoOgL3QLs",
+      "mcp-protocol-version": "2025-11-25",
+      "accept": "text/event-stream",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate"
+    },
+    "status": 405
+  },
+  {
+    "seq": 12,
+    "time": "2026-12-10T02:47:12.377Z",
+    "method": "POST",
+    "path": "/mcp",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "authorization": "Bearer <redacted 32 chars>",
+      "mcp-session-id": "opy07bqRMzumoOgL3QLs",
+      "mcp-protocol-version": "2025-11-25",
+      "content-type": "application/json",
+      "accept": "application/json, text/event-stream",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate",
+      "content-length": "46"
+    },
+    "body": {
+      "method": "tools/list",
+      "jsonrpc": "2.0",
+      "id": 1
+    },
+    "status": 200,
+    "response": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "tools": [
+          {
+            "name": "echo",
+            "description": "Returns the text it is given.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          },
+          {
+            "name": "add",
+            "description": "Adds two numbers.",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "a": {
+                  "type": "number"
+                },
+                "b": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "a",
+                "b"
+              ]
+            },
+            "annotations": {
+              "readOnlyHint": true
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "seq": 13,
+    "time": "2026-12-10T02:47:12.379Z",
+    "method": "POST",
+    "path": "/mcp",
+    "query": {},
+    "headers": {
+      "host": "127.0.0.1:56261",
+      "connection": "keep-alive",
+      "authorization": "Bearer <redacted 32 chars>",
+      "mcp-session-id": "opy07bqRMzumoOgL3QLs",
+      "mcp-protocol-version": "2025-11-25",
+      "content-type": "application/json",
+      "accept": "application/json, text/event-stream",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate",
+      "content-length": "120"
+    },
+    "body": {
+      "method": "tools/call",
+      "params": {
+        "name": "echo",
+        "arguments": {
+          "text": "hello from the SDK client"
+        }
+      },
+      "jsonrpc": "2.0",
+      "id": 2
+    },
+    "status": 200,
+    "response": {
+      "jsonrpc": "2.0",
+      "id": 2,
+      "result": {
+        "content": [
+          {
+            "type": "text",
+            "text": "hello from the SDK client"
+          }
+        ]
+      }
+    }
+  }
+]

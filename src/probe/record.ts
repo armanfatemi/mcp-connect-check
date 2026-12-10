@@ -32,7 +32,8 @@ export function describeEntry(e: LogEntry): string {
   if (e.path === '/authorize') return 'authorization request';
   if (e.path === '/token') return `token: ${b?.grant_type ?? '?'}`;
   if (b?.method) return `JSON-RPC ${b.method}${e.status === 401 ? ' (no token)' : ''}`;
-  if (e.method === 'GET') return 'GET on MCP endpoint';
+  if (e.method === 'GET') return 'GET on MCP endpoint (opens a server-to-client stream)';
+  if (e.method === 'DELETE') return 'DELETE on MCP endpoint (ends the session)';
   return '';
 }
 
