@@ -1,0 +1,82 @@
+# Design: mcp-connect-check v1
+
+**User:** one developer whose remote MCP server works in curl or the
+Inspector but fails in Claude, ChatGPT, Cursor, VS Code or Codex.
+**Promise:** one command names the first step that fails, says why, and
+gives the fix and the issue thread where others hit it.
+
+## Commands
+
+```
+npx mcp-connect-check <server-url> [--host claude|chatgpt|cursor|vscode|codex] [--json] [--timeout ms]
+npx mcp-connect-check record [--port 8787] [--out ./transcripts]
+```
+
+Default host: `claude` (custom connector), the host with the most reports.
+
+## Check mode: the step sequence
+
+Each step returns `pass`, `fail`, `warn` or `skip`. The run stops at the
+first `fail`. Steps run in the order a host performs them:
+
+| # | Step id | What it does |
+|---|---|---|
+| 1 | `reach` | DNS, TCP, TLS (certificate valid, not expired, hostname matches). HTTPS required for hosted connectors; plain HTTP allowed only on loopback, for fixtures. |
+| 2 | `firewall` | Sends the same unauthenticated request with a neutral user agent and with each user agent the host sends (Claude: `Claude-User` for MCP, `python-httpx/0.28.1` for OAuth). If the neutral one passes and a host one is blocked (403, 429, 5xx from an edge, HTML challenge), fail. |
+| 3 | `transport` | POST `initialize` with `Accept: application/json, text/event-stream`. Accepts 200 (JSON or SSE) or 401. Detects legacy HTTP+SSE (POST 404/405, GET returns `text/event-stream` with an `endpoint` event) and modern-only servers (400 to a legacy `initialize`). |
+| 4 | `auth.challenge` | On 401: `WWW-Authenticate: Bearer` with `resource_metadata`. Missing parameter is a warning for Claude (it does not try the path-specific well-known URI). |
+| 5 | `auth.resource` | RFC 9728 metadata: fetched, JSON, `resource` identical to the server URL, `authorization_servers` present. |
+| 6 | `auth.server` | RFC 8414 / OIDC metadata via path insertion. `issuer` must equal the `authorization_servers` entry exactly. `S256` must be in `code_challenge_methods_supported`. |
+| 7 | `register` | Client ID metadata document support, or a `registration_endpoint`. If neither: fail (host cannot register itself). |
+| 8 | `redirect` | DCR with the host's real redirect URI(s). For loopback hosts, tries both `localhost` and `127.0.0.1`. A rejected redirect fails. |
+| 9 | `authorize` | GET the authorization endpoint with PKCE S256, `resource`, scope; no redirects followed. If the server redirects straight back with a code (test servers, auto-consent), continue. If it shows a sign-in page, stop: everything before sign-in passed; the rest needs a real account. |
+| 10 | `token` | Code exchange with PKCE and `resource`. |
+| 11 | `refresh` | Token response has `refresh_token` (or AS metadata lists the `refresh_token` grant); the refresh grant works for a public client without a secret. |
+| 12 | `initialize` | Authenticated (or authless) `initialize` with the host's protocol version and client info. |
+| 13 | `tools.list` | `notifications/initialized` (expects 202), then `tools/list` within the timeout; must return a `tools` array. |
+| 14 | `capabilities` | Every advertised capability (`prompts`, `resources`) must answer its list method; `-32601` fails. |
+
+Every step carries: hosts it matters for, source issue URL(s), and
+whether the host behaviour is documented or **inferred** from issue
+threads.
+
+## Host profiles
+
+A profile is data, not code: user agents, redirect URIs, client metadata
+document URL, protocol version, registration body, and which steps are
+fatal versus warnings for that host. The Claude profile comes first and is
+the most complete; other profiles reuse the steps and change the data.
+Facts come from host docs where documented, otherwise from issue threads,
+and are marked inferred.
+
+## Record mode
+
+A local MCP server with a built-in auto-consent OAuth server (discovery,
+DCR, CIMD fetch, authorize, token, refresh) and a small set of tools. It
+logs every request in order: method, path, query, headers (secrets
+redacted), body, and its own response status. On exit (or after
+`--once` sees a complete session) it writes `transcript.md` and
+`transcript.json`. Pointing a real host at it needs a public URL and the
+owner's account, so v1 captures local clients only (official TypeScript SDK
+client, MCP Inspector CLI).
+
+## Fixtures and tests
+
+`test/fixtures/server.ts` is one configurable server (same code as the
+record-mode probe) with fault switches. Each fixture is one switch,
+reproducing one failure from the evidence. Tests start each fixture on a
+random loopback port, run check mode, and assert the failing step id. A
+healthy fixture must report all clear.
+
+## Not in v1
+
+Hosted service, web UI, compatibility matrix site, fixing the server,
+stdio, anything needing an account. We cannot send from the hosts' egress
+IP ranges, so IP-based blocks are named as a possibility, not tested.
+
+## Technology
+
+TypeScript on Node 22+, run with Node's built-in type stripping; zero
+runtime dependencies for check mode (`fetch`, `node:tls`, `node:http`).
+Tests use `node:test`. The official SDK and Inspector are dev dependencies
+used only to capture record-mode transcripts.

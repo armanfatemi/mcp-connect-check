@@ -1,0 +1,440 @@
+// A small MCP server with a built-in, auto-consent OAuth authorization
+// server. It serves two purposes:
+//   1. record mode: log exactly what a connecting client sends;
+//   2. test fixtures: each Fault switch reproduces one real failure.
+import http from 'node:http';
+import { createHash, randomBytes } from 'node:crypto';
+import type { AddressInfo } from 'node:net';
+
+export type Fault =
+  | 'blockHostUserAgent' // edge/WAF returns 403 to User-Agent: Claude-User (claude-ai-mcp#1320)
+  | 'issuerMismatch' // AS metadata issuer differs from authorization_servers entry (codex#38944)
+  | 'noRefreshToken' // token response has no refresh_token (claude-code#65036)
+  | 'refreshNeedsSecret' // refresh grant demands a client secret from a public client (claude-code#65036 comments)
+  | 'redirectLoopbackIpOnly' // only http://127.0.0.1 loopback redirects allowed (claude-code#91846)
+  | 'redirectNotAllowlisted' // only one fixed https redirect allowed (claude-code#91846, Cursor forum)
+  | 'toolsListHangs' // initialize OK, tools/list never answers (claude-ai-mcp#1214)
+  | 'noRegistration' // no registration_endpoint and no CIMD support (claude-ai-mcp#1212, #705)
+  | 'legacySseOnly' // 2024-11-05 HTTP+SSE transport only (claude-ai-mcp#981)
+  | 'promptsAdvertisedNotHonoured' // advertises prompts, prompts/list -> -32601 (tableau-mcp#1326)
+  | 'noResourceMetadataParam' // 401 without resource_metadata; PRM only at path-specific URI (claude-ai-mcp#1212)
+  | 'resourceMismatch' // PRM resource has a trailing slash the client did not use (claude-code#52871)
+  | 'modernOnly' // rejects legacy initialize (2026-07-28 only)
+  | 'noPkceAdvertised'; // AS metadata lacks code_challenge_methods_supported
+
+export interface LogEntry {
+  seq: number;
+  time: string;
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  headers: Record<string, string>;
+  body?: unknown;
+  status: number;
+  response?: unknown;
+  note?: string;
+}
+
+export interface ProbeOptions {
+  port?: number;
+  host?: string;
+  auth?: boolean; // default true
+  faults?: Fault[];
+  mcpPath?: string; // default /mcp
+  onLog?: (e: LogEntry) => void;
+  /** Override the issuer/base URL the server advertises (e.g. behind a public tunnel). */
+  publicBase?: string;
+}
+
+export interface ProbeServer {
+  url: string; // MCP endpoint URL
+  base: string;
+  log: LogEntry[];
+  close(): Promise<void>;
+}
+
+const SECRET_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization']);
+const SECRET_FIELDS = new Set(['code', 'code_verifier', 'refresh_token', 'access_token', 'client_secret']);
+
+export function redactHeaders(h: http.IncomingHttpHeaders): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h)) {
+    const val = Array.isArray(v) ? v.join(', ') : (v ?? '');
+    if (SECRET_HEADERS.has(k)) {
+      const scheme = val.split(' ')[0];
+      out[k] = val.includes(' ') ? `${scheme} <redacted ${val.length - scheme.length - 1} chars>` : '<redacted>';
+    } else out[k] = val;
+  }
+  return out;
+}
+
+function redactFields(o: unknown): unknown {
+  if (!o || typeof o !== 'object') return o;
+  if (Array.isArray(o)) return o.map(redactFields);
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(o as Record<string, unknown>)) {
+    out[k] = SECRET_FIELDS.has(k) && typeof v === 'string' ? `<redacted ${v.length} chars>` : redactFields(v);
+  }
+  return out;
+}
+
+const TOOLS = [
+  {
+    name: 'echo',
+    description: 'Returns the text it is given.',
+    inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'add',
+    description: 'Adds two numbers.',
+    inputSchema: {
+      type: 'object',
+      properties: { a: { type: 'number' }, b: { type: 'number' } },
+      required: ['a', 'b'],
+    },
+    annotations: { readOnlyHint: true },
+  },
+];
+
+const b64url = (b: Buffer) => b.toString('base64url');
+const rand = () => b64url(randomBytes(24));
+
+export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> {
+  const faults = new Set(opts.faults ?? []);
+  const auth = opts.auth ?? true;
+  const mcpPath = opts.mcpPath ?? '/mcp';
+  const log: LogEntry[] = [];
+  let seq = 0;
+
+  const clients = new Map<string, { redirect_uris: string[]; secret?: string }>();
+  const codes = new Map<string, { client_id: string; redirect_uri: string; challenge: string; resource?: string }>();
+  const accessTokens = new Set<string>();
+  const refreshTokens = new Map<string, string>(); // token -> client_id
+  const sessions = new Set<string>();
+  const sseSessions = new Map<string, http.ServerResponse>();
+
+  let base = '';
+  const issuer = () => (faults.has('issuerMismatch') ? `${base}/oauth` : base);
+  const resourceUrl = () => `${base}${mcpPath}` + (faults.has('resourceMismatch') ? '/' : '');
+  const prmUrl = () => `${base}/.well-known/oauth-protected-resource${mcpPath}`;
+
+  const redirectAllowed = (uri: string): boolean => {
+    let u: URL;
+    try {
+      u = new URL(uri);
+    } catch {
+      return false;
+    }
+    if (faults.has('redirectNotAllowlisted')) return uri === 'https://app.example.com/oauth/callback';
+    if (faults.has('redirectLoopbackIpOnly')) {
+      if (u.protocol === 'http:') return u.hostname === '127.0.0.1';
+      return u.protocol === 'https:';
+    }
+    return true;
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url ?? '/', 'http://x');
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const raw = Buffer.concat(chunks).toString('utf8');
+    let body: unknown = undefined;
+    if (raw) {
+      const ct = String(req.headers['content-type'] ?? '');
+      if (ct.includes('json')) {
+        try {
+          body = JSON.parse(raw);
+        } catch {
+          body = raw;
+        }
+      } else if (ct.includes('x-www-form-urlencoded')) {
+        body = Object.fromEntries(new URLSearchParams(raw));
+      } else body = raw;
+    }
+    const entry: LogEntry = {
+      seq: ++seq,
+      time: new Date().toISOString(),
+      method: req.method ?? '',
+      path: url.pathname,
+      query: redactFields(Object.fromEntries(url.searchParams)) as Record<string, string>,
+      headers: redactHeaders(req.headers),
+      body: redactFields(body),
+      status: 0,
+    };
+    const finish = (status: number, response?: unknown, note?: string) => {
+      entry.status = status;
+      if (response !== undefined) entry.response = redactFields(response);
+      if (note) entry.note = note;
+      log.push(entry);
+      opts.onLog?.(entry);
+    };
+    const json = (status: number, obj: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...headers });
+      res.end(JSON.stringify(obj));
+      finish(status, obj);
+    };
+    const form = (body as Record<string, string>) ?? {};
+
+    try {
+      // --- an edge firewall in front of everything ---
+      if (faults.has('blockHostUserAgent') && /Claude-User/i.test(String(req.headers['user-agent'] ?? ''))) {
+        res.writeHead(403, { 'content-type': 'text/html' });
+        res.end('<html><body><h1>403 Forbidden</h1>Request blocked by bot control.</body></html>');
+        return finish(403, undefined, 'blocked by simulated WAF (User-Agent rule)');
+      }
+
+      // --- OAuth discovery ---
+      if (auth && req.method === 'GET' && url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
+        const pathSpecific = url.pathname === `/.well-known/oauth-protected-resource${mcpPath}`;
+        if (faults.has('noResourceMetadataParam') && !pathSpecific) return json(404, { error: 'not_found' });
+        return json(200, {
+          resource: resourceUrl(),
+          authorization_servers: [base],
+          scopes_supported: ['mcp'],
+          bearer_methods_supported: ['header'],
+        });
+      }
+      if (
+        auth &&
+        req.method === 'GET' &&
+        (url.pathname.startsWith('/.well-known/oauth-authorization-server') ||
+          url.pathname.startsWith('/.well-known/openid-configuration'))
+      ) {
+        const meta: Record<string, unknown> = {
+          issuer: issuer(),
+          authorization_endpoint: `${base}/authorize`,
+          token_endpoint: `${base}/token`,
+          response_types_supported: ['code'],
+          grant_types_supported: faults.has('noRefreshToken')
+            ? ['authorization_code']
+            : ['authorization_code', 'refresh_token'],
+          token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
+          scopes_supported: ['mcp'],
+          authorization_response_iss_parameter_supported: true,
+        };
+        if (!faults.has('noPkceAdvertised')) meta.code_challenge_methods_supported = ['S256'];
+        if (!faults.has('noRegistration')) {
+          meta.registration_endpoint = `${base}/register`;
+          meta.client_id_metadata_document_supported = true;
+        }
+        return json(200, meta);
+      }
+
+      // --- Dynamic client registration ---
+      if (auth && req.method === 'POST' && url.pathname === '/register') {
+        if (faults.has('noRegistration')) return json(404, { error: 'not_found' });
+        const b = (body ?? {}) as { redirect_uris?: string[]; token_endpoint_auth_method?: string };
+        const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris : [];
+        if (uris.length === 0) return json(400, { error: 'invalid_redirect_uri', error_description: 'redirect_uris required' });
+        const bad = uris.filter((u) => !redirectAllowed(u));
+        if (bad.length) {
+          return json(400, {
+            error: 'invalid_redirect_uri',
+            error_description: `redirect_uri not allowed: ${bad.join(', ')}`,
+          });
+        }
+        const client_id = 'client_' + rand().slice(0, 12);
+        const confidential = b.token_endpoint_auth_method && b.token_endpoint_auth_method !== 'none';
+        const secret = confidential ? rand() : undefined;
+        clients.set(client_id, { redirect_uris: uris, secret });
+        return json(201, {
+          ...b,
+          client_id,
+          ...(secret ? { client_secret: secret } : {}),
+          token_endpoint_auth_method: confidential ? b.token_endpoint_auth_method : 'none',
+          client_id_issued_at: Math.floor(Date.now() / 1000),
+        });
+      }
+
+      // --- Authorization endpoint (auto-consent) ---
+      if (auth && req.method === 'GET' && url.pathname === '/authorize') {
+        const p = Object.fromEntries(url.searchParams);
+        const isCimd = /^https:\/\//.test(p.client_id ?? '');
+        const client = clients.get(p.client_id ?? '');
+        if (!client && !(isCimd && !faults.has('noRegistration'))) {
+          return json(400, { error: 'invalid_client', error_description: 'unknown client_id' });
+        }
+        if (!p.redirect_uri || !redirectAllowed(p.redirect_uri) || (client && !client.redirect_uris.includes(p.redirect_uri))) {
+          return json(400, { error: 'invalid_request', error_description: `redirect_uri not allowed: ${p.redirect_uri}` });
+        }
+        const back = new URL(p.redirect_uri);
+        if (p.response_type !== 'code' || p.code_challenge_method !== 'S256' || !p.code_challenge) {
+          back.searchParams.set('error', 'invalid_request');
+          back.searchParams.set('error_description', 'response_type=code and S256 PKCE are required');
+        } else {
+          const code = rand();
+          codes.set(code, { client_id: p.client_id, redirect_uri: p.redirect_uri, challenge: p.code_challenge, resource: p.resource });
+          back.searchParams.set('code', code);
+        }
+        if (p.state) back.searchParams.set('state', p.state);
+        back.searchParams.set('iss', issuer());
+        res.writeHead(302, { location: back.toString() });
+        res.end();
+        return finish(302, { location: back.toString().replace(/code=[^&]+/, 'code=<redacted>') }, 'auto-consent');
+      }
+
+      // --- Token endpoint ---
+      if (auth && req.method === 'POST' && url.pathname === '/token') {
+        const issue = (client_id: string) => {
+          const access_token = rand();
+          accessTokens.add(access_token);
+          const out: Record<string, unknown> = { access_token, token_type: 'Bearer', expires_in: 3600, scope: 'mcp' };
+          if (!faults.has('noRefreshToken')) {
+            const rt = rand();
+            refreshTokens.set(rt, client_id);
+            out.refresh_token = rt;
+          }
+          return out;
+        };
+        if (form.grant_type === 'authorization_code') {
+          const c = codes.get(form.code ?? '');
+          if (!c) return json(400, { error: 'invalid_grant', error_description: 'unknown or used code' });
+          codes.delete(form.code);
+          const expect = b64url(createHash('sha256').update(form.code_verifier ?? '').digest());
+          if (expect !== c.challenge) return json(400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
+          if (form.redirect_uri !== c.redirect_uri) return json(400, { error: 'invalid_grant', error_description: 'redirect_uri mismatch' });
+          if (form.client_id !== c.client_id) return json(400, { error: 'invalid_client' });
+          return json(200, issue(c.client_id), { 'cache-control': 'no-store' });
+        }
+        if (form.grant_type === 'refresh_token') {
+          const cid = refreshTokens.get(form.refresh_token ?? '');
+          if (!cid) return json(400, { error: 'invalid_grant', error_description: 'unknown refresh token' });
+          if (faults.has('refreshNeedsSecret') && !form.client_secret) {
+            return json(401, { error: 'invalid_client', error_description: 'client authentication required for refresh_token grant' });
+          }
+          refreshTokens.delete(form.refresh_token);
+          return json(200, issue(cid), { 'cache-control': 'no-store' });
+        }
+        return json(400, { error: 'unsupported_grant_type' });
+      }
+
+      // --- Legacy HTTP+SSE transport (2024-11-05) ---
+      if (faults.has('legacySseOnly')) {
+        if (req.method === 'GET' && url.pathname === mcpPath) {
+          const sid = rand().slice(0, 16);
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          res.write(`event: endpoint\ndata: /messages?sessionId=${sid}\n\n`);
+          sseSessions.set(sid, res);
+          req.on('close', () => sseSessions.delete(sid));
+          return finish(200, { event: 'endpoint', data: `/messages?sessionId=${sid}` }, 'legacy SSE stream opened');
+        }
+        if (req.method === 'POST' && url.pathname === '/messages') {
+          const stream = sseSessions.get(url.searchParams.get('sessionId') ?? '');
+          if (!stream) return json(404, { error: 'unknown session' });
+          const reply = mcpReply(body as JsonRpc);
+          if (reply) stream.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
+          res.writeHead(202);
+          res.end('Accepted');
+          return finish(202, reply);
+        }
+        if (url.pathname === mcpPath) {
+          res.writeHead(405, { allow: 'GET' });
+          res.end();
+          return finish(405);
+        }
+      }
+
+      // --- Streamable HTTP MCP endpoint ---
+      if (url.pathname === mcpPath || (faults.has('resourceMismatch') && url.pathname === mcpPath + '/')) {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { allow: 'POST' });
+          res.end();
+          return finish(405);
+        }
+        if (auth) {
+          const m = /^Bearer (.+)$/i.exec(String(req.headers.authorization ?? ''));
+          if (!m || !accessTokens.has(m[1])) {
+            const params = faults.has('noResourceMetadataParam')
+              ? 'Bearer realm="mcp"'
+              : `Bearer resource_metadata="${prmUrl()}", scope="mcp"`;
+            const err = m ? ', error="invalid_token"' : '';
+            return json(401, { error: m ? 'invalid_token' : 'unauthorized' }, { 'www-authenticate': params + err });
+          }
+        }
+        const msg = body as JsonRpc;
+        if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {
+          return json(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+        }
+        if (faults.has('modernOnly') && msg.method === 'initialize') {
+          return json(400, {
+            jsonrpc: '2.0',
+            id: msg.id ?? null,
+            error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2026-07-28'], requested: (msg.params as { protocolVersion?: string })?.protocolVersion } },
+          });
+        }
+        if (msg.method === 'tools/list' && faults.has('toolsListHangs')) {
+          // Hold the request open and never answer.
+          finish(0, undefined, 'tools/list held open (fault: toolsListHangs)');
+          req.socket.setTimeout(0);
+          return;
+        }
+        if (msg.id === undefined) {
+          res.writeHead(202);
+          res.end();
+          return finish(202);
+        }
+        const reply = mcpReply(msg);
+        const headers: Record<string, string> = {};
+        if (msg.method === 'initialize') {
+          const sid = rand().slice(0, 20);
+          sessions.add(sid);
+          headers['mcp-session-id'] = sid;
+        }
+        return json(200, reply, headers);
+      }
+
+      json(404, { error: 'not_found', path: url.pathname });
+    } catch (e) {
+      json(500, { error: 'server_error', error_description: String(e) });
+    }
+  });
+
+  type JsonRpc = { jsonrpc: string; id?: string | number | null; method: string; params?: Record<string, unknown> };
+
+  function mcpReply(msg: JsonRpc): unknown {
+    if (msg.id === undefined) return undefined;
+    const ok = (result: unknown) => ({ jsonrpc: '2.0', id: msg.id, result });
+    const err = (code: number, message: string) => ({ jsonrpc: '2.0', id: msg.id, error: { code, message } });
+    switch (msg.method) {
+      case 'initialize': {
+        const requested = String((msg.params as { protocolVersion?: string })?.protocolVersion ?? '2025-11-25');
+        const supported = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+        const capabilities: Record<string, unknown> = { tools: { listChanged: false } };
+        if (faults.has('promptsAdvertisedNotHonoured')) capabilities.prompts = {};
+        return ok({
+          protocolVersion: supported.includes(requested) ? requested : '2025-11-25',
+          capabilities,
+          serverInfo: { name: 'mcp-connect-check probe', version: '0.1.0' },
+        });
+      }
+      case 'ping':
+        return ok({});
+      case 'tools/list':
+        return ok({ tools: TOOLS });
+      case 'tools/call': {
+        const p = msg.params as { name?: string; arguments?: Record<string, unknown> };
+        if (p?.name === 'echo') return ok({ content: [{ type: 'text', text: String(p.arguments?.text ?? '') }] });
+        if (p?.name === 'add') return ok({ content: [{ type: 'text', text: String(Number(p.arguments?.a) + Number(p.arguments?.b)) }] });
+        return err(-32602, `Unknown tool: ${p?.name}`);
+      }
+      default:
+        return err(-32601, 'Method not found');
+    }
+  }
+
+  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', resolve));
+  const addr = server.address() as AddressInfo;
+  base = opts.publicBase?.replace(/\/$/, '') ?? `http://${opts.host ?? '127.0.0.1'}:${addr.port}`;
+  return {
+    url: `${base}${mcpPath}`,
+    base,
+    log,
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const s of sseSessions.values()) s.end();
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}

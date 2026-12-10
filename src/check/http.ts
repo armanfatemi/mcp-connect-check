@@ -1,0 +1,185 @@
+// Minimal HTTP helpers for check mode. Built on fetch; never follows
+// redirects on its own, so every hop is visible to the checks.
+
+export const NEUTRAL_UA = 'mcp-connect-check/0.1';
+export const BROWSER_UA =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+
+export interface HttpResult {
+  ok: boolean; // a response arrived (any status)
+  status: number;
+  headers: Headers;
+  contentType: string;
+  text: string;
+  ms: number;
+  error?: { code: string; message: string };
+}
+
+export interface ReqOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: string;
+  userAgent?: string;
+  timeoutMs: number;
+  /** Stop reading an SSE body once a JSON-RPC response with this id has arrived. */
+  rpcId?: number | string;
+  /** Stop reading after this many bytes or ms (for open-ended SSE GETs). */
+  peekMs?: number;
+}
+
+function errCode(e: unknown): { code: string; message: string } {
+  const err = e as { name?: string; message?: string; cause?: { code?: string; message?: string } };
+  if (err?.name === 'TimeoutError' || err?.name === 'AbortError') return { code: 'TIMEOUT', message: 'no response before the timeout' };
+  const code = err?.cause?.code ?? err?.name ?? 'ERROR';
+  return { code, message: err?.cause?.message ?? err?.message ?? String(e) };
+}
+
+export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
+  const t0 = Date.now();
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), o.timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: o.method ?? 'GET',
+      headers: { 'user-agent': o.userAgent ?? NEUTRAL_UA, ...(o.headers ?? {}) },
+      body: o.body,
+      redirect: 'manual',
+      signal: ctl.signal,
+    });
+    const contentType = res.headers.get('content-type') ?? '';
+    let text = '';
+    if (res.body) {
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      const peekUntil = o.peekMs ? Date.now() + o.peekMs : Infinity;
+      try {
+        for (;;) {
+          const remaining = peekUntil - Date.now();
+          if (remaining <= 0) break;
+          const next = reader.read();
+          const r =
+            remaining === Infinity
+              ? await next
+              : await Promise.race([next, new Promise<null>((r) => setTimeout(() => r(null), remaining))]);
+          if (r === null) break;
+          if (r.done) break;
+          text += dec.decode(r.value, { stream: true });
+          if (contentType.includes('text/event-stream') && o.rpcId !== undefined && findRpc(parseSse(text), o.rpcId)) break;
+          if (text.length > 2_000_000) break;
+        }
+      } catch (e) {
+        if (!text) throw e;
+      } finally {
+        reader.cancel().catch(() => {});
+      }
+    }
+    return { ok: true, status: res.status, headers: res.headers, contentType, text, ms: Date.now() - t0 };
+  } catch (e) {
+    return { ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error: errCode(e) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface SseEvent {
+  event: string;
+  data: string;
+  id?: string;
+}
+
+export function parseSse(text: string): SseEvent[] {
+  const out: SseEvent[] = [];
+  for (const block of text.replace(/\r\n/g, '\n').split('\n\n')) {
+    if (!block.trim()) continue;
+    let event = 'message';
+    const data: string[] = [];
+    let id: string | undefined;
+    for (const line of block.split('\n')) {
+      if (line.startsWith(':')) continue;
+      const i = line.indexOf(':');
+      const field = i === -1 ? line : line.slice(0, i);
+      const value = i === -1 ? '' : line.slice(i + 1).replace(/^ /, '');
+      if (field === 'event') event = value;
+      else if (field === 'data') data.push(value);
+      else if (field === 'id') id = value;
+    }
+    out.push({ event, data: data.join('\n'), id });
+  }
+  return out;
+}
+
+export interface RpcMessage {
+  jsonrpc?: string;
+  id?: string | number | null;
+  method?: string;
+  result?: Record<string, unknown>;
+  error?: { code: number; message: string; data?: unknown };
+}
+
+function findRpc(events: SseEvent[], id: string | number): RpcMessage | undefined {
+  for (const e of events) {
+    if (!e.data) continue; // priming events carry no message
+    try {
+      const m = JSON.parse(e.data) as RpcMessage;
+      if (m && m.id === id && (m.result || m.error)) return m;
+    } catch {
+      /* not JSON */
+    }
+  }
+  return undefined;
+}
+
+/** Pull the JSON-RPC response for `id` out of a JSON or SSE body. */
+export function rpcFromResponse(r: HttpResult, id: string | number): RpcMessage | undefined {
+  if (r.contentType.includes('text/event-stream')) return findRpc(parseSse(r.text), id);
+  try {
+    const m = JSON.parse(r.text) as RpcMessage | RpcMessage[];
+    if (Array.isArray(m)) return m.find((x) => x.id === id);
+    return m;
+  } catch {
+    return undefined;
+  }
+}
+
+export function tryJson(text: string): Record<string, unknown> | undefined {
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Parse a WWW-Authenticate header into scheme + params (first challenge only). */
+export function parseWwwAuthenticate(h: string | null): { scheme: string; params: Record<string, string> } | undefined {
+  if (!h) return undefined;
+  const m = /^\s*([A-Za-z][\w-]*)\s*(.*)$/s.exec(h);
+  if (!m) return undefined;
+  const params: Record<string, string> = {};
+  const re = /([A-Za-z_][\w-]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,]+))/g;
+  let p: RegExpExecArray | null;
+  while ((p = re.exec(m[2]))) params[p[1].toLowerCase()] = p[2] ?? p[3];
+  return { scheme: m[1], params };
+}
+
+export function initializeBody(id: number, protocolVersion: string, clientInfo: { name: string; version: string }): string {
+  return JSON.stringify({
+    jsonrpc: '2.0',
+    id,
+    method: 'initialize',
+    params: { protocolVersion, capabilities: {}, clientInfo },
+  });
+}
+
+export const MCP_POST_HEADERS = {
+  'content-type': 'application/json',
+  accept: 'application/json, text/event-stream',
+};
+
+/** True when a response looks like an edge/WAF block rather than the app. */
+export function looksBlocked(r: HttpResult): boolean {
+  if (!r.ok) return false;
+  if (r.status === 403 || r.status === 429) return true;
+  if (r.status === 503 && /cf-chl|captcha|challenge/i.test(r.text)) return true;
+  return false;
+}

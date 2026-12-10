@@ -1,0 +1,94 @@
+// Every issue thread a check cites. Each one was re-opened (public GitHub
+// API, signed out) and its content confirmed on the date given.
+// A test asserts that checks cite only URLs from this list.
+
+export interface Source {
+  url: string;
+  what: string;
+  confirmed: string; // date re-opened and read
+}
+
+const S = (url: string, what: string, confirmed = '2026-12-09'): Source => ({ url, what, confirmed });
+
+export const SOURCES = {
+  wafClaudeUser: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1320',
+    'OAuth completes, then nothing reaches /mcp. Cause (reporter, 2026-11-19): AWS WAF Bot Control blocked User-Agent: Claude-User.',
+  ),
+  wafMozilla: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1244',
+    '"Couldn\'t check the server"; edge returns 403 to a bare Mozilla/5.0 user agent (later ruled out as that reporter\'s cause).',
+  ),
+  toolsListNeverSent: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1214',
+    'initialize returns 200 but tools/list never succeeds; connector shows "Couldn\'t reach".',
+  ),
+  issuerMismatchCodex: S(
+    'https://github.com/openai/codex/issues/40885',
+    'Authorization server issuer mismatch: expected https://gitlab.com/api/v4/mcp, received https://gitlab.com.',
+  ),
+  issuerMismatchMeta: S(
+    'https://github.com/openai/codex/issues/38944',
+    "Meta's MCP metadata names an authorization server whose issuer differs; Codex rejects it.",
+  ),
+  loopbackHost: S(
+    'https://github.com/anthropics/claude-code/issues/91846',
+    'localhost breaks Atlassian/Azure/Okta allowlists, 127.0.0.1 breaks Salesforce/Slack.',
+  ),
+  noRefresh: S(
+    'https://github.com/anthropics/claude-code/issues/65036',
+    'Daily "Connection expired"; comments include a refresh grant that demanded a client secret from a public client.',
+  ),
+  refreshDaily: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1237',
+    'Custom connector prompts "Reconnect" daily as access tokens expire.',
+  ),
+  pathSpecificPrm: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1212',
+    '401 without resource_metadata; Claude falls back to <host>/authorize (404). No registration_endpoint, no CIMD.',
+  ),
+  cannotRegister: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/705',
+    '"Couldn\'t register with <server>\'s sign-in service ... or add an OAuth Client ID".',
+  ),
+  legacySse: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/981',
+    'Legacy SSE server: Claude opens the stream, closes it, never posts the handshake.',
+  ),
+  capabilityNotHonoured: S(
+    'https://github.com/tableau/tableau-mcp/issues/1326',
+    'Server advertises prompts but prompts/list returns -32601; the client marks the whole server as failed.',
+  ),
+  resourceTrailingSlash: S(
+    'https://github.com/anthropics/claude-code/issues/52871',
+    'resource parameter differs by a trailing slash; Entra rejects with AADSTS9010010.',
+  ),
+  hardcodedAuthorize: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/962',
+    'Sign-in opens <host>/authorize instead of the advertised authorization_endpoint (404).',
+  ),
+  asPathMetadata: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1301',
+    'Authorization server issuer has a path; client stops after metadata fetch.',
+  ),
+} as const satisfies Record<string, Source>;
+
+export type SourceKey = keyof typeof SOURCES;
+
+export const DOCS = {
+  claudeAuth: 'https://claude.com/docs/connectors/building/authentication',
+  claudeTroubleshooting: 'https://claude.com/docs/connectors/building/troubleshooting',
+  claudeAddUnlisted: 'https://claude.com/docs/connectors/custom/add-unlisted',
+  claudeIps: 'https://platform.claude.com/docs/en/api/ip-addresses',
+  chatgptAuth: 'https://developers.openai.com/apps-sdk/build/auth',
+  chatgptServer: 'https://developers.openai.com/plugins/build/mcp-server',
+  cursorMcp: 'https://cursor.com/docs/mcp',
+  vscodeMcp: 'https://code.visualstudio.com/api/extension-guides/ai/mcp',
+  codexMcp: 'https://learn.chatgpt.com/docs/extend/mcp',
+  specAuth: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization',
+  specTransport: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/transports',
+  specVersioning: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning',
+  rfc9728: 'https://www.rfc-editor.org/rfc/rfc9728',
+  rfc8414: 'https://www.rfc-editor.org/rfc/rfc8414',
+  rfc8252: 'https://www.rfc-editor.org/rfc/rfc8252#section-7.3',
+} as const;

@@ -1,0 +1,28 @@
+{
+  "name": "mcp-connect-check",
+  "version": "0.1.0",
+  "description": "Find out why Claude, ChatGPT, Cursor, VS Code or Codex will not connect to your remote MCP server.",
+  "type": "module",
+  "bin": {
+    "mcp-connect-check": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node src/cli.ts"
+  },
+  "license": "MIT",
+  "private": true,
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "typescript": "^7.0.2"
+  }
+}
