@@ -17,7 +17,9 @@
     "build": "tsc -p tsconfig.json",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "node src/cli.ts"
+    "start": "node src/cli.ts",
+    "prepack": "npm run build",
+    "demo": "node scripts/demo.ts"
   },
   "license": "MIT",
   "private": true,
