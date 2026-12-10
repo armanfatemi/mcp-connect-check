@@ -44,3 +44,44 @@ step-by-step questions, so these were made without asking.
 10. **Registration side effect.** The `redirect` step performs a real dynamic
     client registration on the user's own server, as the host would. This is
     disclosed in the output; `--no-register` skips it.
+11. **A `claude-code` profile was added** beyond the five hosts named in the
+    handoff. The loopback-redirect evidence (claude-code#91846) is about
+    Claude Code, and Claude's docs say a connector's authorization server
+    must accept both the claude.ai callback and Claude Code's loopback
+    redirect. Same user, same tool; one more data row.
+12. **Host facts come from host docs first.** A research agent read each
+    host's public docs; I re-checked every quote against the downloaded
+    pages before using it. Undocumented values (Claude's user agents and
+    CIMD URL, clientInfo strings) are marked inferred in `src/hosts.ts` with
+    the issue they came from. Placeholder clientInfo values for ChatGPT,
+    Cursor, VS Code and Codex are marked as placeholders.
+13. **Redirect checks for CIMD hosts happen at the authorization endpoint**,
+    since no registration call is made. The `redirect` step sends the
+    authorization request and reports a redirect rejection there, so the
+    failure is named `redirect`, not `authorize`.
+14. **Record-mode clients.** The official client SDK `@modelcontextprotocol/client`
+    2.5.0 (dev dependency) and MCP Inspector 2.18.0 (installed in a scratch
+    folder, not a dependency: it is large and only needed to re-record). The
+    Inspector v1 CLI package is deprecated, so it was not used.
+15. **No real browser during capture.** The Inspector opens the sign-in page
+    with the `open` command. `scripts/capture.ts` puts a stand-in `open` on
+    PATH that follows the probe's auto-consent redirect with curl and refuses
+    any non-loopback URL.
+16. **Citations.** Every step has at least one confirmed issue thread
+    (`STEP_SOURCES`, enforced by `test/sources.test.ts`). A failure cites
+    only threads that match that exact failure. I tried auto-filling the
+    step's threads into every failure and reverted it, because it would cite
+    an IPv6 issue under a TLS failure.
+17. **`--no-register` means discovery only**: no registration and no
+    authorization request. Public servers were tested only this way.
+18. **Public servers tested (read-only, 2026-12-09):** mcp.deepwiki.com
+    (clean, full authless pass), mcp.notion.com, mcp.linear.app and
+    gitlab.com/api/v4/mcp (clean up to registration), and mcp.facebook.com/ads
+    as Codex. Meta now publishes a consistent issuer, so the mismatch from
+    codex#38944 appears fixed; the tool passes it, which is correct.
+19. **Left out on purpose:** a check that the client echoes `Mcp-Session-Id`
+    (claude-ai-mcp#975), which rests on a single report; deep checks for
+    legacy SSE servers (the tool stops and says so); IP-based blocks, which
+    cannot be tested from outside the host's network.
+20. **`"private": true` in package.json** so that nothing can be published by
+    accident. Removing it is the owner's call, along with the name.
