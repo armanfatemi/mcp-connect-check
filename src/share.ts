@@ -1,0 +1,140 @@
+// Reports meant to be pasted into an issue or sent to a colleague: secrets
+// removed, and a plain statement of which side to look at.
+import type { Finding, Report } from './check/run.ts';
+import { HOSTS } from './hosts.ts';
+
+export type Side = 'server' | 'network' | 'host' | 'unknown';
+
+export function likelySide(r: Report): { side: Side; label: string; text: string } {
+  const name = HOSTS[r.host].short;
+  if (r.verdict === 'stopped') {
+    return { side: 'unknown', label: 'Not known yet', text: 'No failure was found, but the run stopped before the end, so the later steps are untested.' };
+  }
+  if (r.verdict === 'pass') {
+    return {
+      side: 'host',
+      label: `Probably ${name}`,
+      text: `Every step worked. If ${name} still cannot connect, the cause is probably on its side, or a block on its own IP addresses, which this tool cannot test.`,
+    };
+  }
+  const failing = r.findings.at(-1)!;
+  const edge = ['reach', 'network', 'firewall'].includes(r.failedStep ?? '') || (r.failedStep === 'initialize' && !!failing.sources?.length);
+  return edge
+    ? { side: 'network', label: 'Your network', text: 'Requests are stopped or changed before they reach your MCP server: look at DNS, TLS, redirects, firewall and CDN settings.' }
+    : { side: 'server', label: 'Your server', text: 'The MCP server or its sign-in server gave an answer the host cannot work with.' };
+}
+
+const SECRET_KEYS = 'code|code_verifier|state|token|access_token|refresh_token|id_token|client_secret|registration_access_token|password|api_?key|key|secret|session_?id';
+const PLAIN_QUERY = new Set(['response_type', 'client_id', 'redirect_uri', 'code_challenge_method', 'resource', 'scope', 'iss', 'error', 'error_description', 'host', 'grant_type', 'rest_route']);
+
+/** A path segment that looks like a key rather than a word: some servers put one in the URL. */
+function looksSecret(seg: string): boolean {
+  if (seg.length < 12) return false;
+  const digits = (seg.match(/\d/g) ?? []).length;
+  return digits >= 3 || (seg.length >= 20 && /^[A-Za-z0-9]+$/.test(seg) && /[a-z]/.test(seg) && /[A-Z]/.test(seg));
+}
+
+export function redactText(text: string): string {
+  return text
+    .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{6,}/gi, '$1 <redacted>')
+    .replace(new RegExp(`("(?:${SECRET_KEYS})"\\s*:\\s*")[^"]*`, 'gi'), '$1<redacted>')
+    .replace(/https?:\/\/[^\s"'<>()\]]+/g, (raw) => {
+      const [beforeHash] = raw.split('#');
+      const q = beforeHash.indexOf('?');
+      const base = q === -1 ? beforeHash : beforeHash.slice(0, q);
+      const parts = base.split('/');
+      const path = parts.map((s, i) => (i > 2 && looksSecret(s) ? '[redacted]' : i === 2 ? s.replace(/^.*@/, '') : s)).join('/');
+      if (q === -1) return path;
+      const query = beforeHash
+        .slice(q + 1)
+        .split('&')
+        .map((kv) => {
+          const k = kv.split('=')[0];
+          return PLAIN_QUERY.has(k) ? kv : `${k}=[redacted]`;
+        })
+        .join('&');
+      return `${path}?${query}`;
+    });
+}
+
+const MARK: Record<Finding['status'], string> = { pass: 'ok', fail: 'FAIL', warn: 'warning', skip: 'skipped', stop: 'stopped' };
+const needsDetail = (f: Finding) => f.status === 'fail' || f.status === 'warn' || f.status === 'stop';
+const cell = (s: string) => redactText(s).replace(/\s+/g, ' ').replace(/([\\|<>`])/g, '\\$1');
+
+export function shareableMarkdown(reports: Report[]): string {
+  const out: string[] = ['# mcp-connect-check report', ''];
+  for (const r of reports) {
+    const side = likelySide(r);
+    out.push(`## ${r.hostName}`, '', `Server: \`${redactText(r.url)}\``, '', `**Where to look: ${side.label}.** ${side.text}`, '');
+    out.push('| Step | Result | Details |', '|---|---|---|');
+    for (const f of r.findings) out.push(`| \`${f.step}\` | ${MARK[f.status]} | ${cell(f.summary)} |`);
+    out.push('');
+    for (const f of r.findings.filter(needsDetail)) {
+      out.push(`### ${f.step}: ${MARK[f.status]}`, '');
+      if (f.why) out.push(`**Why:** ${cell(f.why)}`, '');
+      if (f.fix) out.push(`**Fix:** ${cell(f.fix)}`, '');
+      for (const s of [...(f.sources ?? []), ...(f.docs ?? [])]) out.push(`- ${s}`);
+      if (f.evidence?.length) {
+        // An indented block cannot be closed early by what the server sent.
+        out.push('', 'Requests:', '', ...f.evidence.map((e) => '    ' + redactText(e).replace(/\s+/g, ' ')));
+      }
+      out.push('');
+    }
+    for (const n of r.notes) out.push(`Note: ${cell(n)}`, '');
+  }
+  out.push('Made with [mcp-connect-check](https://github.com/armanfatemi/mcp-connect-check). Known secret fields and key-like URL parts are removed; read it through before you post it.', '');
+  return out.join('\n');
+}
+
+const esc = (s: string) => redactText(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+export function shareableHtml(reports: Report[]): string {
+  const link = (u: string) => `<li><a href="${esc(u)}">${esc(u)}</a></li>`;
+  const step = (f: Finding) => `
+    <li class="${f.status}">
+      <span class="mark">${MARK[f.status]}</span>
+      <div><code>${f.step}</code><p>${esc(f.summary)}</p>${
+        needsDetail(f)
+          ? `${f.why ? `<p><b>Why.</b> ${esc(f.why)}</p>` : ''}${f.fix ? `<p><b>Fix.</b> ${esc(f.fix)}</p>` : ''}${
+              f.sources?.length || f.docs?.length ? `<ul>${[...(f.sources ?? []), ...(f.docs ?? [])].map(link).join('')}</ul>` : ''
+            }`
+          : ''
+      }${f.evidence?.length ? `<details><summary>Requests</summary><pre>${f.evidence.map(esc).join('\n')}</pre></details>` : ''}</div>
+    </li>`;
+  const section = (r: Report) => {
+    const side = likelySide(r);
+    return `<section>
+  <h2>${esc(r.hostName)}</h2>
+  <p class="where ${side.side}"><b>Where to look: ${esc(side.label)}.</b> ${esc(side.text)}</p>
+  <ol>${r.findings.map(step).join('')}
+  </ol>
+  ${r.notes.map((n) => `<p>Note: ${esc(n)}</p>`).join('')}
+</section>`;
+  };
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mcp-connect-check report</title>
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#fff, #16181c); --fg: light-dark(#1c1e21, #e6e7e9); --dim: light-dark(#5b616b, #a0a6b0); --line: light-dark(#dde0e4, #33373e); --ok: light-dark(#1a7340, #6fcf97); --bad: light-dark(#b3261e, #ff8a80); --warn: light-dark(#8a5a00, #f0b95a); }
+body { margin: 0 auto; max-width: 46rem; padding: 2rem 1rem 4rem; background: var(--bg); color: var(--fg); font: 16px/1.5 system-ui, sans-serif; }
+h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 2.5rem; }
+.url, code, pre { font-family: ui-monospace, monospace; font-size: .875rem; overflow-wrap: anywhere; }
+.where { border: 1px solid var(--line); border-radius: 6px; padding: .75rem 1rem; }
+ol { list-style: none; padding: 0; } ol > li { display: grid; grid-template-columns: 5rem 1fr; gap: .5rem; padding: .75rem 0; border-top: 1px solid var(--line); }
+li p { margin: .25rem 0; } li ul { padding-left: 1.2rem; overflow-wrap: anywhere; font-size: .875rem; }
+.mark { font-weight: 600; color: var(--dim); } .pass > .mark { color: var(--ok); } .fail > .mark { color: var(--bad); } .warn > .mark, .stop > .mark { color: var(--warn); }
+.skip { color: var(--dim); } pre { white-space: pre-wrap; } summary { cursor: pointer; color: var(--dim); } a { color: inherit; } footer { margin-top: 2rem; color: var(--dim); font-size: .875rem; }
+</style>
+</head>
+<body>
+<h1>mcp-connect-check report</h1>
+<p class="url">${esc(reports[0]?.url ?? '')}</p>
+${reports.map(section).join('\n')}
+<footer>Known secret fields and key-like URL parts are removed. Read it through before you share it.</footer>
+</body>
+</html>
+`;
+}

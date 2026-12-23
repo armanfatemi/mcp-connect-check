@@ -1,0 +1,37 @@
+name: MCP connect check
+description: Check that Claude, ChatGPT, Cursor, VS Code and Codex can connect to your remote MCP server.
+inputs:
+  url:
+    description: URL of the MCP server, reachable from the runner.
+    required: true
+  host:
+    description: Host to check as, or "all".
+    default: all
+  register:
+    description: Set to "true" to also test client registration. This creates test clients on your server on every run.
+    default: 'false'
+  from-cloud:
+    description: Set to "true" to also test the connection from Google Cloud. Sends the hostname to globalping.io.
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+    - shell: bash
+      env:
+        MCP_URL: ${{ inputs.url }}
+        MCP_HOST: ${{ inputs.host }}
+        MCP_REGISTER: ${{ inputs.register }}
+        MCP_FROM_CLOUD: ${{ inputs.from-cloud }}
+      run: |
+        report="$RUNNER_TEMP/mcp-connect-check.md"
+        rm -f "$report"
+        args=(--host "$MCP_HOST" --report "$report")
+        [ "$MCP_REGISTER" = "true" ] || args+=(--no-register)
+        [ "$MCP_FROM_CLOUD" != "true" ] || args+=(--from-cloud)
+        code=0
+        node "$GITHUB_ACTION_PATH/src/cli.ts" "${args[@]}" -- "$MCP_URL" || code=$?
+        [ ! -f "$report" ] || cat "$report" >> "$GITHUB_STEP_SUMMARY"
+        exit "$code"

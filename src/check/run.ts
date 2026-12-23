@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import net from 'node:net';
-import { HOSTS, concreteRedirect, loopbackVariants, type HostId, type HostProfile } from '../hosts.ts';
+import { ANTHROPIC_EGRESS, HOSTS, concreteRedirect, loopbackVariants, type HostId, type HostProfile } from '../hosts.ts';
 import {
   BROWSER_UA,
   MCP_POST_HEADERS,
@@ -17,12 +17,15 @@ import {
   tryJson,
   type HttpResult,
 } from './http.ts';
+import { cloudFinding, type CloudOptions } from './cloud.ts';
+import { isLoopback, listenForCallback, parsePasted, type LoginOptions } from '../login.ts';
 import { DOCS, SOURCES, type SourceKey } from './sources.ts';
 
 export type Status = 'pass' | 'fail' | 'warn' | 'skip' | 'stop';
 
 export const STEP_IDS = [
   'reach',
+  'network',
   'firewall',
   'transport',
   'auth.challenge',
@@ -70,6 +73,10 @@ export interface CheckOptions {
   allowLocal?: boolean;
   /** Skip dynamic client registration (it creates a client on your server). */
   noRegister?: boolean;
+  /** Let a person sign in when the server shows a sign-in page. */
+  login?: LoginOptions;
+  /** Also test from cloud networks through Globalping (sends the hostname to it). */
+  cloud?: CloudOptions;
 }
 
 interface Ctx {
@@ -97,6 +104,10 @@ interface Ctx {
   sessionId?: string;
   negotiatedVersion?: string;
   authorizeResult?: Finding;
+  login?: LoginOptions;
+  cloud?: CloudOptions;
+  /** Tokens obtained through a person's sign-in, revoked when the run ends. */
+  issued: string[];
   notes: string[];
 }
 
@@ -295,6 +306,11 @@ async function stepReach(c: Ctx): Promise<Finding> {
   };
 }
 
+async function stepNetwork(c: Ctx): Promise<Finding> {
+  if (c.host.id === 'claude') return cloudFinding(c.url, c.cloud);
+  return { step: 'network', status: 'skip', summary: `Only tested for Claude: ${c.host.hosted ? `the network ${c.host.short} connects from is not known` : `${c.host.short} connects from your own machine`}.` };
+}
+
 async function stepFirewall(c: Ctx): Promise<Finding> {
   const step: StepId = 'firewall';
   const uas = [c.host.mcpUserAgent, c.host.oauthUserAgent].filter((x): x is string => !!x);
@@ -337,7 +353,7 @@ async function stepFirewall(c: Ctx): Promise<Finding> {
         status: 'fail',
         summary: `A firewall blocks the user agent ${c.host.short} sends ("${t.ua}"): ${t.label} returns ${host.status} to it and ${neutral.status} to a neutral one.`,
         why: `${c.host.short} sends "${t.ua}". A bot or AI-crawler rule at your edge (AWS WAF Bot Control "CategoryAI", Cloudflare bot rules, ModSecurity) stops the request before your app sees it, so your app logs show nothing. Sign-in can succeed and the connection still fail, because OAuth and MCP requests carry different user agents.`,
-        fix: `Exempt your MCP path and /.well-known/* from the bot rule, or allow ${c.host.id === 'claude' ? "Anthropic's egress range 160.79.104.0/21" : "the host's published egress ranges"}. Check your edge or CDN logs, not your app logs, for the 403s.`,
+        fix: `Exempt your MCP path and /.well-known/* from the bot rule, or allow ${c.host.id === 'claude' ? `Anthropic's egress ranges ${ANTHROPIC_EGRESS}` : "the host's published egress ranges"}. Check your edge or CDN logs, not your app logs, for the 403s.`,
         hosts: [c.host.id],
         sources: src('wafClaudeUser', 'wafMozilla'),
         docs: [DOCS.claudeTroubleshooting, DOCS.claudeIps],
@@ -629,7 +645,7 @@ async function getJson(c: Ctx, u: string, step: StepId = 'auth.server'): Promise
           status: 'fail',
           summary: `A firewall in front of ${host} blocks the user agent ${c.host.short} uses for sign-in ("${c.host.oauthUserAgent}"): ${u} returns ${r.status} to it and 200 to a neutral client.`,
           why: `${c.host.short} fetches discovery documents and calls registration and token endpoints from its own servers with this user agent. A bot rule on the authorization server's host stops sign-in before it starts, even when the MCP server itself is reachable.`,
-          fix: `Exempt /.well-known/*, the registration endpoint and the token endpoint on ${host} from bot and user-agent rules${c.host.id === 'claude' ? ", or allow Anthropic's egress range 160.79.104.0/21" : ''}.`,
+          fix: `Exempt /.well-known/*, the registration endpoint and the token endpoint on ${host} from bot and user-agent rules${c.host.id === 'claude' ? `, or allow Anthropic's egress ranges ${ANTHROPIC_EGRESS}` : ''}.`,
           hosts: [c.host.id],
           sources: src('wafClaudeUser', 'wafMozilla'),
           docs: [DOCS.claudeAuth, DOCS.claudeTroubleshooting],
@@ -882,15 +898,102 @@ function pageText(html: string): string {
 const REDIRECT_ERROR = /redirect[_ ]?ur[il][^.]{0,80}(invalid|not (allowed|registered|valid|match)|mismatch|unregistered|unknown)|(invalid|unregistered|unknown|mismatch(ed)?|not allowed)[^.]{0,40}redirect[_ ]?ur[il]/i;
 
 async function stepAuthorize(c: Ctx): Promise<Finding> {
-  return c.authorizeResult ?? authorizeRequest(c);
+  const f = c.authorizeResult ?? (await authorizeRequest(c));
+  return f.status === 'stop' && c.login ? signIn(c, c.login) : f;
 }
 
-async function authorizeRequest(c: Ctx): Promise<Finding> {
+/** Continue past a sign-in page with a person at the browser. */
+async function signIn(c: Ctx, login: LoginOptions): Promise<Finding> {
   const step: StepId = 'authorize';
+  const evidence: string[] = [];
+  let listener: Awaited<ReturnType<typeof listenForCallback>> | undefined;
+  try {
+    if (isLoopback(c.redirectUri!)) {
+      try {
+        listener = await listenForCallback(c.redirectUri!);
+      } catch (e) {
+        return {
+          step,
+          status: 'stop',
+          summary: `Sign-in needs ${c.redirectUri}, but that port is not available (${(e as { code?: string }).code}).`,
+          fix: `Close the program using that port (often ${c.host.short} itself) and run again.`,
+        };
+      }
+    } else if (typeof c.as!.registration_endpoint === 'string') {
+      // The host's own callback was already tested. Sign in with a loopback one, which can be received here.
+      const l = await listenForCallback('http://localhost:0/callback');
+      const { r, body } = await registerWith(c, l.redirectUri);
+      if ((r.status === 200 || r.status === 201) && typeof body?.client_id === 'string') {
+        listener = l;
+        c.clientId = body.client_id;
+        c.clientMode = 'dcr';
+        c.redirectUri = l.redirectUri;
+        evidence.push(`Signed in as a separately registered client with ${l.redirectUri}, not with ${c.host.short}'s own client.`);
+      } else l.close();
+    }
+    const { url, state, shown } = authorizeUrl(c);
+    evidence.push(`Sign-in page: ${shown}`);
+    await login.open(url.toString());
+    let back: URL | undefined;
+    if (listener) back = await listener.wait(login.timeoutMs);
+    else {
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(), login.timeoutMs);
+      back = parsePasted(await login.paste(c.redirectUri!, ctl.signal), c.redirectUri!);
+      clearTimeout(timer);
+    }
+    if (!back) {
+      return {
+        step,
+        status: 'stop',
+        summary: 'Sign-in was not completed, so the steps after it were not tested.',
+        why: 'No callback with a code arrived. If you did approve, your server never sent the browser back to the redirect URI.',
+        evidence,
+      };
+    }
+    if (back.searchParams.get('error') === 'access_denied') {
+      return { step, status: 'stop', summary: 'Sign-in was declined, so the steps after it were not tested.', evidence };
+    }
+    const f = readCallback(c, back, state, evidence);
+    return f.status === 'pass' ? { ...f, summary: 'Signed in; the authorization endpoint returned a code.' } : f;
+  } finally {
+    listener?.close();
+  }
+}
+
+/** Best effort: do not leave a person's tokens behind. */
+async function revokeIssued(c: Ctx): Promise<void> {
+  if (!c.issued.length) return;
+  const endpoint = c.as?.revocation_endpoint;
+  let ok = typeof endpoint === 'string';
+  if (typeof endpoint === 'string') {
+    for (const token of c.issued) {
+      const r = await request(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ token, client_id: c.clientId! }).toString(),
+        timeoutMs: c.timeoutMs,
+      });
+      ok &&= r.status === 200;
+    }
+  }
+  c.notes.push(
+    ok
+      ? 'The tokens from your sign-in were revoked.'
+      : 'The tokens from your sign-in could not be revoked. They were kept in memory only; remove the "mcp-connect-check" client on your server if you want them gone now.',
+  );
+}
+
+function authorizeUrl(c: Ctx): { url: URL; state: string; shown: string } {
   c.verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash('sha256').update(c.verifier).digest());
   const state = b64url(randomBytes(12));
-  const scope = c.wwwAuth?.params.scope ?? (Array.isArray(c.prm?.scopes_supported) ? (c.prm!.scopes_supported as string[]).join(' ') : undefined);
+  let scope = c.wwwAuth?.params.scope ?? (Array.isArray(c.prm?.scopes_supported) ? (c.prm!.scopes_supported as string[]).join(' ') : undefined);
+  // Seen from Claude in claude-ai-mcp#1343 and #1424: offline_access is added when the server offers it.
+  const offered = c.as!.scopes_supported;
+  if (Array.isArray(offered) && offered.includes('offline_access') && !scope?.split(' ').includes('offline_access')) {
+    scope = scope ? `${scope} offline_access` : 'offline_access';
+  }
   const a = new URL(String(c.as!.authorization_endpoint));
   a.searchParams.set('response_type', 'code');
   a.searchParams.set('client_id', c.clientId!);
@@ -900,53 +1003,65 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
   a.searchParams.set('state', state);
   a.searchParams.set('resource', c.entered);
   if (scope) a.searchParams.set('scope', scope);
-  const r = await request(a.toString(), { userAgent: BROWSER_UA, headers: { accept: 'text/html' }, timeoutMs: c.timeoutMs });
   const shown = a.toString().replace(/code_challenge=[^&]+/, 'code_challenge=…').replace(/state=[^&]+/, 'state=…');
+  return { url: a, state, shown };
+}
+
+/** Judge the authorization response, and keep its code. */
+function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Finding {
+  const step: StepId = 'authorize';
+  const e = back.searchParams.get('error');
+  if (e) {
+    const d = back.searchParams.get('error_description') ?? '';
+    return {
+      step: /redirect/i.test(d) ? 'redirect' : step,
+      status: 'fail',
+      summary: `The authorization server sent the user back with error=${e}${d ? `: ${d}` : ''}.`,
+      fix: 'Check the authorization request the host sends: response_type=code, S256 PKCE, the resource parameter set to the MCP URL, and the requested scope.',
+      hosts: [c.host.id],
+      docs: [DOCS.claudeAuth],
+      evidence,
+    };
+  }
+  const iss = back.searchParams.get('iss');
+  if (iss && iss !== String(c.as!.issuer)) {
+    return {
+      step: 'auth.server',
+      status: 'fail',
+      summary: `Issuer mismatch in the authorization response: iss=${iss}, metadata issuer=${String(c.as!.issuer)}.`,
+      why: 'RFC 9207: clients that validate iss reject the response when it differs from the metadata issuer. Codex always rejects a mismatched iss.',
+      fix: 'Return the same issuer string in the iss parameter as in your metadata.',
+      hosts: ['codex', 'chatgpt'],
+      sources: src('issuerMismatchCodex'),
+      docs: [DOCS.codexMcp, DOCS.chatgptAuth],
+      evidence,
+    };
+  }
+  if (back.searchParams.get('state') !== state) {
+    return { step, status: 'fail', summary: 'The authorization response did not return the state parameter unchanged.', hosts: ALL_HOSTS, docs: [DOCS.specAuth], evidence };
+  }
+  c.code = back.searchParams.get('code') ?? undefined;
+  if (!c.code) return { step, status: 'fail', summary: 'Redirected back without a code.', hosts: ALL_HOSTS, evidence };
+  return { step, status: 'pass', summary: 'Authorization endpoint returned a code without a sign-in page (auto-consent test server).', evidence };
+}
+
+async function authorizeRequest(c: Ctx): Promise<Finding> {
+  const step: StepId = 'authorize';
+  const { url: a, state, shown } = authorizeUrl(c);
+  const r = await request(a.toString(), { userAgent: BROWSER_UA, headers: { accept: 'text/html' }, timeoutMs: c.timeoutMs });
   const evidence = [`GET ${shown}: ${describe(r)}`];
   const loc = r.headers.get('location');
   if (r.status >= 300 && r.status < 400 && loc) {
     const back = new URL(loc, a);
     if (back.toString().startsWith(c.redirectUri!) || (back.origin + back.pathname) === c.redirectUri) {
-      const e = back.searchParams.get('error');
-      if (e) {
-        const d = back.searchParams.get('error_description') ?? '';
-        return {
-          step: /redirect/i.test(d) ? 'redirect' : step,
-          status: 'fail',
-          summary: `The authorization server sent the user back with error=${e}${d ? `: ${d}` : ''}.`,
-          fix: 'Check the authorization request the host sends: response_type=code, S256 PKCE, the resource parameter set to the MCP URL, and the requested scope.',
-          hosts: [c.host.id],
-          docs: [DOCS.claudeAuth],
-          evidence,
-        };
-      }
-      const iss = back.searchParams.get('iss');
-      if (iss && iss !== String(c.as!.issuer)) {
-        return {
-          step: 'auth.server',
-          status: 'fail',
-          summary: `Issuer mismatch in the authorization response: iss=${iss}, metadata issuer=${String(c.as!.issuer)}.`,
-          why: 'RFC 9207: clients that validate iss reject the response when it differs from the metadata issuer. Codex always rejects a mismatched iss.',
-          fix: 'Return the same issuer string in the iss parameter as in your metadata.',
-          hosts: ['codex', 'chatgpt'],
-          sources: src('issuerMismatchCodex'),
-          docs: [DOCS.codexMcp, DOCS.chatgptAuth],
-          evidence,
-        };
-      }
-      if (back.searchParams.get('state') !== state) {
-        return { step, status: 'fail', summary: 'The authorization response did not return the state parameter unchanged.', hosts: ALL_HOSTS, docs: [DOCS.specAuth], evidence };
-      }
-      c.code = back.searchParams.get('code') ?? undefined;
-      if (!c.code) return { step, status: 'fail', summary: 'Redirected back without a code.', hosts: ALL_HOSTS, evidence };
-      return { step, status: 'pass', summary: 'Authorization endpoint returned a code without a sign-in page (auto-consent test server).', evidence };
+      return readCallback(c, back, state, evidence);
     }
     return {
       step,
       status: 'stop',
       summary: `The authorization endpoint redirects to a sign-in page (${back.origin}${back.pathname}). Everything before sign-in passed.`,
-      why: 'The remaining steps (token exchange, refresh, authenticated initialize and tools/list) need a real account, which this tool does not use.',
-      fix: 'Sign in with the host itself. If that fails after consent, look at the token step: your token endpoint must accept form-encoded bodies and answer within 10 seconds.',
+      why: 'The remaining steps (token exchange, refresh, authenticated initialize and tools/list) need a real account.',
+      fix: 'Run again with --login to sign in and test them, or sign in with the host itself. If that fails after consent, look at the token step: your token endpoint must accept form-encoded bodies and answer within 10 seconds.',
       evidence,
     };
   }
@@ -971,7 +1086,8 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
       step,
       status: 'stop',
       summary: 'The authorization endpoint shows a sign-in or consent page. Everything before sign-in passed.',
-      why: 'The remaining steps need a real account, which this tool does not use.',
+      why: 'The remaining steps need a real account.',
+      fix: 'Run again with --login to sign in and test them.',
       evidence,
     };
   }
@@ -1011,6 +1127,11 @@ async function tokenRequest(c: Ctx, params: Record<string, string>): Promise<{ r
     timeoutMs: c.timeoutMs,
   });
   return { r, j: tryJson(r.text) };
+}
+
+function keepForRevocation(c: Ctx, tokens: Record<string, unknown>): void {
+  if (!c.login) return;
+  for (const k of ['refresh_token', 'access_token']) if (typeof tokens[k] === 'string') c.issued.push(tokens[k]);
 }
 
 async function stepToken(c: Ctx): Promise<Finding> {
@@ -1062,6 +1183,7 @@ async function stepToken(c: Ctx): Promise<Finding> {
     };
   }
   c.tokens = j;
+  keepForRevocation(c, j);
   c.accessToken = j.access_token as string;
   if (c.host.oauthTimeoutMs && r.ms > c.host.oauthTimeoutMs * 0.5) {
     return { step, status: 'warn', summary: `Token issued, but it took ${r.ms} ms; ${c.host.short} gives up after ${c.host.oauthTimeoutMs} ms.`, docs: [DOCS.claudeAuth], evidence };
@@ -1116,6 +1238,7 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
     };
   }
   c.accessToken = j.access_token as string;
+  keepForRevocation(c, j);
   return { step, status: 'pass', summary: `Refresh works${typeof j.refresh_token === 'string' ? ' and rotates the refresh token' : ''}.`, evidence };
 }
 
@@ -1153,7 +1276,7 @@ async function stepInitialize(c: Ctx): Promise<Finding> {
           ? 'Accept tokens whose audience is the canonical server URL (lowercase host, no trailing slash, no default port).'
           : 'Return the JSON-RPC initialize result.',
       hosts: ALL_HOSTS,
-      sources: blocked ? src('wafClaudeUser') : undefined,
+      sources: blocked ? src('wafClaudeUser', 'wafAfterSignIn') : undefined,
       docs: [DOCS.claudeTroubleshooting],
       evidence,
     };
@@ -1293,12 +1416,16 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     timeoutMs: opts.timeoutMs ?? 10_000,
     allowLocal: opts.allowLocal ?? false,
     noRegister: opts.noRegister ?? false,
+    login: opts.login,
+    cloud: opts.cloud,
+    issued: [],
     notes: [],
   };
   const findings: Finding[] = [];
   const authSteps = new Set<StepId>(['auth.challenge', 'auth.resource', 'auth.server', 'register', 'redirect', 'authorize', 'token', 'refresh']);
   const steps: [StepId, (c: Ctx) => Promise<Finding>][] = [
     ['reach', stepReach],
+    ...(c.cloud ? ([['network', stepNetwork]] as [StepId, typeof stepNetwork][]) : []),
     ['firewall', stepFirewall],
     ['transport', stepTransport],
     ['auth.challenge', stepChallenge],
@@ -1346,5 +1473,6 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
       break;
     }
   }
+  await revokeIssued(c);
   return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes };
 }

@@ -68,6 +68,13 @@ reproducing one failure from the evidence. Tests start each fixture on a
 random loopback port, run check mode, and assert the failing step id. A
 healthy fixture must report all clear.
 
+## Added after v1 (2026-12-23)
+
+- `--login`: a person signs in, so the steps after sign-in run on real servers (`src/login.ts`).
+- `relay`: a recording reverse proxy in front of the real server, with a diagnosis of which side stopped (`src/relay/`).
+- `--from-cloud`: the `network` step, through Globalping (`src/check/cloud.ts`).
+- `--report`, `--host all` and `action.yml` (`src/share.ts`).
+
 ## Not in v1
 
 Hosted service, web UI, compatibility matrix site, fixing the server,

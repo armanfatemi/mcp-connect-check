@@ -27,8 +27,9 @@ as: Claude custom connector (claude.ai, Desktop, mobile, Cowork)
                       still fail, because OAuth and MCP requests carry different user
                       agents.
                       Fix: Exempt your MCP path and /.well-known/* from the bot rule, or
-                      allow Anthropic's egress range 160.79.104.0/21. Check your edge or
-                      CDN logs, not your app logs, for the 403s.
+                      allow Anthropic's egress ranges 160.79.104.0/21 and
+                      153.61.208.0/20. Check your edge or CDN logs, not your app logs,
+                      for the 403s.
                       (Host behaviour inferred from issue reports, not host documentation.)
                       Seen in: https://github.com/anthropics/claude-ai-mcp/issues/1320
                       Seen in: https://github.com/anthropics/claude-ai-mcp/issues/1244
@@ -76,6 +77,7 @@ npx mcp-connect-check <url> --host chatgpt
 npx mcp-connect-check <url> --host cursor
 npx mcp-connect-check <url> --host vscode
 npx mcp-connect-check <url> --host codex
+npx mcp-connect-check <url> --host all           # every host, one line each
 ```
 
 Each host differs in user agent, redirect URI, how it registers itself, and
@@ -88,6 +90,7 @@ issue they came from.
 | Step | Fails when | Issue it came from |
 |---|---|---|
 | `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token). A same-host 307/308 is a warning | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121) |
+| `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`) | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
 | `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244) |
 | `transport` | Legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401 | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
@@ -98,24 +101,88 @@ issue they came from.
 | `authorize` | The authorization endpoint errors or 404s | [claude-ai-mcp#962](https://github.com/anthropics/claude-ai-mcp/issues/962) |
 | `token` | The token endpoint rejects form-encoded requests, or the code exchange fails | [claude-ai-mcp#176](https://github.com/anthropics/claude-ai-mcp/issues/176) |
 | `refresh` | Tokens expire and no refresh token is issued; refresh demands a secret from a public client | [claude-code#65036](https://github.com/anthropics/claude-code/issues/65036), [claude-ai-mcp#1237](https://github.com/anthropics/claude-ai-mcp/issues/1237) |
-| `initialize` | The first authenticated request fails | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320) |
+| `initialize` | The first authenticated request fails, for example because a firewall let sign-in through and blocks what follows | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1420](https://github.com/anthropics/claude-ai-mcp/issues/1420) |
 | `tools.list` | `initialize` works but `tools/list` errors or never answers | [claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214) |
 | `capabilities` | A capability you advertise (prompts, resources) answers "Method not found" (`resources/templates/list` is a warning) | [tableau-mcp#1326](https://github.com/tableau/tableau-mcp/issues/1326) |
 
 ## Things to know before you run it
 
-- **It does not sign in.** On a real server it stops at your sign-in page
-  and says so. Everything before sign-in has been checked by then. The
-  token, refresh and authenticated steps run only against servers that
-  consent automatically (test servers).
+- **It stops at your sign-in page unless you pass `--login`.** See
+  [Test the steps after sign-in](#test-the-steps-after-sign-in).
 - **It may register one test client** on your authorization server through
   dynamic registration, as the host would. Use `--no-register` to stop
   before registration and sign-in (discovery only).
 - **It cannot send from the host's IP range.** A firewall that blocks by
-  source IP (Anthropic sends from `160.79.104.0/21`) will not show up here.
-  User-agent blocks will.
+  source IP (Anthropic sends from `160.79.104.0/21` and `153.61.208.0/20`)
+  will not show up here. User-agent blocks will. `--from-cloud` comes closer:
+  it tests from Google Cloud, the network Claude connects from. It sends your
+  server's hostname, and nothing else about it, to
+  [Globalping](https://globalping.io).
 - `--verbose` shows every request and response, `--json` gives a
   machine-readable report, and the exit code is 1 when a step fails.
+
+## Test the steps after sign-in
+
+```sh
+npx mcp-connect-check <url> --login
+```
+
+This opens your server's sign-in page in your browser. After you approve, the
+check goes on to the token, refresh, `initialize` and `tools/list` steps. It
+lists tools and never calls one. Tokens stay in memory and are revoked at the
+end if your server supports that.
+
+The host's own redirect URI is tested first. For Claude and ChatGPT, the
+sign-in itself then uses a separately registered client with a `localhost`
+callback. If your server does not allow that, you are asked to paste the
+address the browser ends on.
+
+## Find out which side stopped
+
+When every check passes and the host still fails, put the relay between them:
+
+```sh
+npx mcp-connect-check relay https://your-server.example.com/mcp \
+  --port 8787 --public-url https://relay.example.com
+```
+
+Point a public HTTPS address at port 8787, add
+`https://relay.example.com/mcp` to the host as a new connector, and try to
+connect once. Then press Ctrl+C:
+
+```text
+Probably the host: The host got a token at 10:05:12 UTC and never used it.
+The host sent nothing more before the recording ended.
+```
+
+It also writes a recording you can attach to a bug report. Tokens, codes, form
+fields, tool arguments and results are never recorded.
+
+- Use a stable hostname. claude.ai has trouble with `trycloudflare.com`
+  addresses ([claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214)).
+- Anyone with the address can reach your server through the relay while it runs.
+- If your sign-in server is on another host, its requests do not pass through
+  the relay. If your own server hands sign-in to another provider, sign-in
+  through the relay may fail.
+
+## Share a report
+
+`--report report.md` or `--report report.html` writes the result with a line
+saying where to look: your server, your network or the host. Known secret
+fields and key-like URL parts are removed, but read it before you post it.
+
+## Run it in CI
+
+```yaml
+- uses: armanfatemi/mcp-connect-check@main # pin to a commit
+  with:
+    url: https://preview.example.com/mcp
+```
+
+It checks every host, fails the job when one cannot connect, and adds the
+report to the job summary. By default it stops before client registration,
+so runs do not leave test clients on your server. Set `register: true` to
+include it.
 
 ## See what a client really sends
 
@@ -145,7 +212,7 @@ Node 22.18 or later. No runtime dependencies.
 
 ```sh
 npm install
-npm test                 # 34 tests: each fixture must fail at the right step
+npm test                 # each fixture must fail at the right step
 node src/cli.ts <url>    # run from source
 node scripts/demo.ts blockHostUserAgent   # run the CLI against one fixture
 node scripts/capture.ts  # re-record examples/ (set INSPECTOR_BIN for the Inspector)

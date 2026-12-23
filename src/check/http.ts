@@ -1,7 +1,7 @@
 // Minimal HTTP helpers for check mode. Built on fetch; never follows
 // redirects on its own, so every hop is visible to the checks.
 
-export const NEUTRAL_UA = 'mcp-connect-check/0.1';
+export const NEUTRAL_UA = 'mcp-connect-check/0.2';
 export const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 

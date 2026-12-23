@@ -31,6 +31,9 @@ export interface HostProfile {
   inferred: Record<string, string>;
 }
 
+/** Anthropic's outbound ranges, from platform.claude.com/docs/en/api/ip-addresses (read 2026-12-23). */
+export const ANTHROPIC_EGRESS = '160.79.104.0/21 and 153.61.208.0/20';
+
 export const HOSTS: Record<HostId, HostProfile> = {
   claude: {
     id: 'claude',
