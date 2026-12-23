@@ -70,6 +70,7 @@ healthy fixture must report all clear.
 
 ## Added after v1 (2026-12-23)
 
+- `fix`: one problem at a time, with the change for the detected stack (`src/fix/`).
 - `--login`: a person signs in, so the steps after sign-in run on real servers (`src/login.ts`).
 - `relay`: a recording reverse proxy in front of the real server, with a diagnosis of which side stopped (`src/relay/`).
 - `--from-cloud`: the `network` step, through Globalping (`src/check/cloud.ts`).

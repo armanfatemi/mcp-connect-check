@@ -73,7 +73,7 @@ export async function cloudFinding(url: URL, o: CloudOptions = {}): Promise<Find
   if (g.ok === g.all) return { step, status: 'pass', summary: `Reachable from Google Cloud, the network Claude connects from (${g.ok} of ${g.all} probes).`, evidence };
 
   const fix = `Ask your hosting provider whether it filters Google Cloud (AS396982), and have it allow Anthropic's ranges ${ANTHROPIC_EGRESS}. Check the host firewall and any DDoS protection too.`;
-  const common = { step, hosts: ['claude' as const], sources: [SOURCES.cloudBlocked.url], docs: [DOCS.claudeIps], inferred: true, evidence, fix };
+  const common = { step, cause: 'cloud-blocked' as const, hosts: ['claude' as const], sources: [SOURCES.cloudBlocked.url], docs: [DOCS.claudeIps], inferred: true, evidence, fix };
   if (g.ok > 0) {
     return { ...common, status: 'warn', summary: `Only ${g.ok} of ${g.all} Google Cloud probes could connect. Claude connects from that network, so it may fail some of the time.` };
   }

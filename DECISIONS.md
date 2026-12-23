@@ -137,3 +137,17 @@ step-by-step questions, so these were made without asking.
     - No hosted web UI yet. The HTML report is the first step.
     - The CLI now checks the URL as typed. It used to add a slash to a bare
       origin, which undid that part of decision 21.
+24. **`fix`: a guided loop (2026-12-23).** The check already named the problem;
+    turning that into a change for one's own setup was left to the reader.
+    - Recipes are chosen by a cause code and a detected stack. With no specific
+      recipe, the check's own advice is shown, never a guess.
+    - SDK and nginx recipes are run against the real thing by
+      `scripts/verify-recipes.ts`. Cloudflare, AWS, Vercel and sign-in server
+      recipes were checked against their documentation only.
+    - The tool never edits files. An agent does, only when chosen, with its own
+      permission prompts. Text from the server goes into its prompt cut short
+      and marked as data.
+    - An issuer that differs only by a trailing slash is now a warning. Both
+      official SDKs accept it, and Python servers often produce it.
+    - Running the recipes also showed that `fetch` can fail on a 421, which hid
+      the host-check failure. `request()` now falls back to `node:http`.

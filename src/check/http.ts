@@ -1,6 +1,9 @@
 // Minimal HTTP helpers for check mode. Built on fetch; never follows
 // redirects on its own, so every hop is visible to the checks.
 
+import http from 'node:http';
+import https from 'node:https';
+
 export const NEUTRAL_UA = 'mcp-connect-check/0.2';
 export const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
@@ -34,6 +37,31 @@ function errCode(e: unknown): { code: string; message: string } {
   if (err?.name === 'TimeoutError' || err?.name === 'AbortError') return { code: 'TIMEOUT', message: 'no response before the timeout' };
   const code = err?.cause?.code ?? err?.name ?? 'ERROR';
   return { code, message: err?.cause?.message ?? err?.message ?? String(e) };
+}
+
+/** One request without fetch, which retries a 421 by itself and can fail on its own retry. */
+function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
+  const t0 = Date.now();
+  return new Promise((resolve) => {
+    const req = (url.startsWith('https:') ? https : http).request(
+      url,
+      { method: o.method ?? 'GET', headers: { 'user-agent': o.userAgent ?? NEUTRAL_UA, ...(o.headers ?? {}) }, agent: false, signal: AbortSignal.timeout(o.timeoutMs) },
+      (res) => {
+        let text = '';
+        const done = (bodyTimedOut = false) => {
+          const headers = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers.set(k, String(v));
+          resolve({ ok: true, status: res.statusCode ?? 0, headers, contentType: headers.get('content-type') ?? '', text, ms: Date.now() - t0, bodyTimedOut });
+        };
+        res.setEncoding('utf8');
+        res.on('data', (d: string) => (text += d));
+        res.on('end', () => done());
+        res.on('error', () => done(true));
+      },
+    );
+    req.on('error', (e) => resolve({ ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error: errCode(e) }));
+    req.end(o.body);
+  });
 }
 
 export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
@@ -78,6 +106,7 @@ export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
     }
     return { ok: true, status: res.status, headers: res.headers, contentType, text, ms: Date.now() - t0, bodyTimedOut };
   } catch (e) {
+    if (/body length does not match/i.test(errCode(e).message)) return plainRequest(url, o);
     return { ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error: errCode(e) };
   } finally {
     clearTimeout(timer);

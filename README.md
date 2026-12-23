@@ -1,15 +1,54 @@
 # mcp-connect-check
 
 Your remote MCP server works in curl and the Inspector, but Claude (or
-ChatGPT, Cursor, VS Code, Codex) won't connect. Run this:
+ChatGPT, Cursor, VS Code, Codex) won't connect. Run this in your server's
+project folder:
+
+```sh
+npx mcp-connect-check fix https://your-server.example.com/mcp
+```
+
+It connects the way the host does and stops at the first problem. It says what
+is wrong and shows the change to make for your setup. Make the change, press
+Enter, and it checks again, until the host can connect:
+
+```text
+Problem: The server refuses requests for the hostname mcp.example.com (HTTP 421).
+
+  MCP SDKs accept only localhost as the hostname until you name others, to protect local
+  servers from DNS rebinding. Behind a proxy, tunnel or public domain the hostname is a
+  different one, so every request is refused.
+
+How to fix it:
+
+  FastMCP: accept your public hostname
+
+  Pass the public hostname where you run the server:
+
+      mcp.run(transport="http", allowed_hosts=["mcp.example.com"])
+
+[Enter] check again   [a] let Claude Code fix it in this folder   [p] show a prompt for a coding agent   [q] quit:
+```
+
+It works out your setup from the project files, the response headers and your
+sign-in server's address. It has specific fixes for:
+
+- **SDKs:** the MCP TypeScript SDK (v1, v2), the MCP Python SDK (1.x, 2.x) and FastMCP
+- **Firewalls and proxies:** Cloudflare, AWS WAF, Vercel and nginx
+- **Sign-in servers:** Auth0, Keycloak, Microsoft Entra, WorkOS AuthKit and Clerk
+
+For anything else you get general advice. Nothing is changed for you unless
+you choose `[a]`, which starts Claude Code in the current folder with the
+problem and the suggested fix. The check itself may register a test client on
+your sign-in server.
+
+## One check, no questions
 
 ```sh
 npx mcp-connect-check https://your-server.example.com/mcp
 ```
 
-It acts as the host, walks the connection in the same order the host does,
-and stops at the first step that fails. It tells you why that step fails, how
-to fix it, and which issue thread has other people with the same problem.
+This runs once and prints every step, for scripts and for a closer look.
 
 Real output, from a server whose firewall blocks Claude's user agent (one of
 the test fixtures):
@@ -92,7 +131,7 @@ issue they came from.
 | `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token). A same-host 307/308 is a warning | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121) |
 | `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`) | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
 | `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244) |
-| `transport` | Legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401 | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
+| `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401 | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
 | `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` differs from the URL you enter (exact for Claude; a trailing slash or shorter path is a warning for SDK-based hosts) | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
 | `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT) | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301) |
@@ -215,6 +254,7 @@ npm install
 npm test                 # each fixture must fail at the right step
 node src/cli.ts <url>    # run from source
 node scripts/demo.ts blockHostUserAgent   # run the CLI against one fixture
+node scripts/verify-recipes.ts   # run the fix recipes against the real SDKs and nginx
 node scripts/capture.ts  # re-record examples/ (set INSPECTOR_BIN for the Inspector)
 ```
 

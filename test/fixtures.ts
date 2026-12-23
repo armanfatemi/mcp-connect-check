@@ -158,6 +158,7 @@ export const FIXTURES: Fixture[] = [
     expectWarn: 'auth.server',
     source: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration',
   },
+  { name: 'issuer differs only by a trailing slash (accepted by the official SDKs)', faults: ['issuerTrailingSlash'], host: 'claude', expectFail: null, expectWarn: 'auth.server', source: '-' },
   { name: 'healthy server that leaves SSE streams open', faults: ['sseHoldOpen'], auth: false, host: 'claude', expectFail: null, source: '-', maxMs: 3000 },
   {
     name: 'same-host redirect /mcp -> /mcp/',

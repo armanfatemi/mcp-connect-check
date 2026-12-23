@@ -40,11 +40,51 @@ export const STEP_IDS = [
   'tools.list',
   'capabilities',
 ] as const;
+/** What went wrong, for choosing a fix recipe (src/fix/recipes.ts). */
+export const CAUSES = [
+  'https',
+  'dns',
+  'tls',
+  'unreachable',
+  'url-redirect',
+  'cloud-blocked',
+  'ua-blocked',
+  'host-check',
+  'modern-only',
+  'initialize-error',
+  'reply-unreadable',
+  'legacy-sse',
+  'blocked',
+  'not-mcp',
+  'no-challenge',
+  'resource-metadata',
+  'resource-mismatch',
+  'server-metadata',
+  'issuer-mismatch',
+  'no-pkce',
+  'no-registration',
+  'registration-error',
+  'redirect-refused',
+  'loopback-refused',
+  'authorize-error',
+  'token-form',
+  'token-error',
+  'no-refresh',
+  'refresh-refused',
+  'token-refused',
+  'blocked-after-sign-in',
+  'tools-hang',
+  'tools-error',
+  'capability',
+] as const;
+export type Cause = (typeof CAUSES)[number];
 export type StepId = (typeof STEP_IDS)[number];
 
 export interface Finding {
   step: StepId;
   status: Status;
+  /** Set on failures, and on warnings that have a recipe. */
+  cause?: Cause;
   summary: string;
   why?: string;
   fix?: string;
@@ -64,6 +104,8 @@ export interface Report {
   failedStep?: StepId;
   findings: Finding[];
   notes: string[];
+  /** What the server showed about its own setup. */
+  facts?: { headers: Record<string, string>; issuer?: string };
 }
 
 export interface CheckOptions {
@@ -108,6 +150,7 @@ interface Ctx {
   cloud?: CloudOptions;
   /** Tokens obtained through a person's sign-in, revoked when the run ends. */
   issued: string[];
+  headers: Record<string, string>;
   notes: string[];
 }
 
@@ -143,6 +186,11 @@ function authHeaders(c: Ctx): Record<string, string> {
   return h;
 }
 
+/** Response headers that show what runs in front of the server. */
+function noteHeaders(c: Ctx, r: HttpResult): void {
+  for (const [k, v] of r.headers) if (/^(server|via|x-powered-by|cf-ray|x-vercel-|x-amz|x-cache)/.test(k)) c.headers[k] = v;
+}
+
 function describe(r: HttpResult): string {
   if (!r.ok) return `${r.error?.code}: ${r.error?.message}`;
   const body = r.text.replace(/\s+/g, ' ').slice(0, 160);
@@ -160,6 +208,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'https',
       summary: `The URL uses ${u.protocol.replace(':', '')}, not https.`,
       why: 'Remote connectors are reached over HTTPS on port 443.',
       fix: `Serve the MCP endpoint over HTTPS with a certificate from a public CA, and enter the https:// URL.${loopback ? ' To test a local server, use --allow-local.' : ''}`,
@@ -170,20 +219,24 @@ async function stepReach(c: Ctx): Promise<Finding> {
   const evidence: string[] = [];
   if (!net.isIP(u.hostname)) {
     let addrs: { address: string; family: number }[] = [];
+    let timer: NodeJS.Timeout | undefined;
     try {
       addrs = await Promise.race([
         lookup(u.hostname, { all: true }),
-        new Promise<never>((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })), c.timeoutMs)),
+        new Promise<never>((_, rej) => (timer = setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })), c.timeoutMs))),
       ]);
     } catch (e) {
       return {
         step,
         status: 'fail',
+        cause: 'dns',
         summary: `DNS lookup for ${u.hostname} failed (${(e as { code?: string }).code ?? e}).`,
         fix: 'Publish a public A record for the hostname.',
         hosts: ALL_HOSTS,
         docs: [DOCS.claudeTroubleshooting],
       };
+    } finally {
+      clearTimeout(timer);
     }
     evidence.push(`DNS: ${addrs.map((a) => a.address).join(', ')}`);
     const v4 = addrs.filter((a) => a.family === 4);
@@ -193,6 +246,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
         return {
           step,
           status: 'fail',
+          cause: 'dns',
           summary: `${u.hostname} resolves to a non-public address (${priv.map((a) => a.address).join(', ')}).`,
           why: `${c.host.short} connects from the host's own servers over the public internet and rejects any hostname with a private, loopback or carrier-grade NAT address. Your logs will show nothing.`,
           fix: 'Expose the server on a publicly routable address (cloud host, public reverse proxy or tunnel). If you use split-horizon DNS, check what public DNS returns.',
@@ -206,6 +260,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
         return {
           step,
           status: 'fail',
+          cause: 'dns',
           summary: `${u.hostname} has no IPv4 (A) record.`,
           why: 'Claude connectors are IPv4-only; an AAAA-only hostname cannot be reached.',
           fix: 'Publish an A record.',
@@ -220,6 +275,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'dns',
       summary: `${u.hostname} is not a public address.`,
       fix: 'Expose the server on a public address.',
       hosts: HOSTED,
@@ -241,6 +297,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: tls ? 'tls' : 'unreachable',
       summary: tls ? `TLS failed: ${r.error?.message} (${code}).` : `No HTTP response: ${r.error?.message} (${code}).`,
       why: tls
         ? 'Hosts verify the certificate chain against public CAs. A self-signed, expired, wrong-host or incomplete chain fails before any MCP traffic.'
@@ -254,6 +311,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
     };
   }
   evidence.push(`POST ${u.pathname}: ${describe(r)}`);
+  noteHeaders(c, r);
   if (r.status >= 300 && r.status < 400) {
     const loc = r.headers.get('location') ?? '';
     let target: URL | undefined;
@@ -266,6 +324,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
       return {
         step,
         status: 'fail',
+        cause: 'url-redirect',
         summary: `The URL redirects to another host: ${target.origin}.`,
         why: 'Clients drop the Authorization header when a redirect changes host, so the target answers 401 and the connection fails with "Authorization with the MCP server failed". Local clients fail fast; claude.ai follows the redirect and fails later.',
         fix: `Register the URL the server really answers on (${target.toString()}), not one that redirects to it.`,
@@ -280,6 +339,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
       return {
         step,
         status: 'warn',
+        cause: 'url-redirect',
         summary: `The URL redirects (${r.status}) to ${target.toString()} on the same host. The checks below use that URL.`,
         why: 'Most clients follow a same-host 307/308 and keep the method, body and token, but every request costs an extra round trip, and the resource in your metadata must match the URL users enter.',
         fix: `Tell users to enter ${target.toString()}, or serve the endpoint at both paths without a redirect.`,
@@ -291,6 +351,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'url-redirect',
       summary: `The URL answers POST with a redirect (${r.status}) to ${loc}.`,
       why: 'A 301, 302 or 303 lets clients turn the POST into a GET and drop its body, so the MCP request never arrives.',
       fix: 'Register the final URL (watch for a missing or extra trailing slash), or use 307/308 if you must redirect.',
@@ -346,11 +407,13 @@ async function stepFirewall(c: Ctx): Promise<Finding> {
     const host = await request(t.url, { ...opts, userAgent: t.ua });
     evidence.push(`${t.label} as "${NEUTRAL_UA}": ${describe(neutral)}`);
     evidence.push(`${t.label} as "${t.ua}": ${describe(host)}`);
+    noteHeaders(c, host);
     const differs = neutral.ok && host.ok && neutral.status !== host.status;
     if ((looksBlocked(host) && !looksBlocked(neutral)) || (differs && host.status >= 400 && neutral.status < 500 && host.status !== 401)) {
       return {
         step,
         status: 'fail',
+        cause: 'ua-blocked',
         summary: `A firewall blocks the user agent ${c.host.short} sends ("${t.ua}"): ${t.label} returns ${host.status} to it and ${neutral.status} to a neutral one.`,
         why: `${c.host.short} sends "${t.ua}". A bot or AI-crawler rule at your edge (AWS WAF Bot Control "CategoryAI", Cloudflare bot rules, ModSecurity) stops the request before your app sees it, so your app logs show nothing. Sign-in can succeed and the connection still fail, because OAuth and MCP requests carry different user agents.`,
         fix: `Exempt your MCP path and /.well-known/* from the bot rule, or allow ${c.host.id === 'claude' ? `Anthropic's egress ranges ${ANTHROPIC_EGRESS}` : "the host's published egress ranges"}. Check your edge or CDN logs, not your app logs, for the 403s.`,
@@ -387,6 +450,19 @@ async function stepTransport(c: Ctx): Promise<Finding> {
     c.wwwAuth = parseWwwAuthenticate(r.headers.get('www-authenticate'));
     return { step, status: 'pass', summary: 'Streamable HTTP endpoint; it asks for sign-in (401).', evidence };
   }
+  if (r.status === 421 || (r.status === 403 && /invalid host/i.test(r.text))) {
+    return {
+      step,
+      status: 'fail',
+      cause: 'host-check',
+      summary: `The server refuses requests for the hostname ${c.url.host} (HTTP ${r.status}).`,
+      why: 'MCP SDKs accept only localhost as the hostname until you name others, to protect local servers from DNS rebinding. Behind a proxy, tunnel or public domain the hostname is a different one, so every request is refused.',
+      fix: `Add ${c.url.host} to the allowed hosts in your server's settings.`,
+      hosts: ALL_HOSTS,
+      docs: [DOCS.specTransport],
+      evidence,
+    };
+  }
   const rpc = r.ok ? rpcFromResponse(r, id) : undefined;
   if (rpc?.error) {
     const e = rpc.error as { code?: number; message?: string; data?: { supported?: string[] } };
@@ -394,6 +470,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       return {
         step,
         status: 'fail',
+        cause: 'modern-only',
         summary: `The server rejects protocol version ${c.host.protocolVersion}${e.data?.supported ? `; it supports only ${e.data.supported.join(', ')}` : ''}.`,
         why: `${c.host.short} opens with a legacy initialize at ${c.host.protocolVersion}. A server that speaks only the 2026-07-28 revision rejects it, and legacy clients have no way to move forward.`,
         fix: 'Run the server in dual-era mode (answer initialize as well as per-request metadata). Most SDKs have a legacy or stateless-compat switch.',
@@ -406,6 +483,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'initialize-error',
       summary: `initialize returned a JSON-RPC error (HTTP ${r.status}): ${e.code} ${e.message ?? ''}.`,
       why: `${c.host.short} sends initialize with protocolVersion ${c.host.protocolVersion}, empty capabilities and clientInfo ${JSON.stringify(c.host.clientInfo)}. The server must accept it before anything else works.`,
       fix: 'Accept this initialize request (check protocol version handling and any validation of clientInfo or capabilities).',
@@ -426,6 +504,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'reply-unreadable',
       summary: r.bodyTimedOut
         ? `POST initialize returned 200 (${r.contentType.split(';')[0] || 'no content type'}) but the body never arrived within ${c.timeoutMs / 1000} s.`
         : 'POST initialize returned 200 but no JSON-RPC result could be read from the body.',
@@ -462,6 +541,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       return {
         step,
         status: 'fail',
+        cause: 'legacy-sse',
         summary: 'This is a legacy HTTP+SSE server (2024-11-05 transport), and the host will speak Streamable HTTP to this URL.',
         why: bySuffix
           ? 'Claude picks the old SSE transport only when the URL ends in /sse. For any other URL it POSTs to the endpoint, gets 404/405, and reports a generic failure, often "Couldn\'t register with … sign-in service".'
@@ -480,6 +560,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'blocked',
       summary: `The endpoint answers ${r.status} to every client tried, before any sign-in.`,
       why: 'A 403 or 429 before authentication usually comes from an edge rule (WAF, bot control, rate limit), not from MCP.',
       fix: 'Check your edge or CDN logs and exempt the MCP path and /.well-known/* from the rule.',
@@ -492,6 +573,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
   return {
     step,
     status: 'fail',
+    cause: 'not-mcp',
     summary: `POST initialize got ${r.ok ? `HTTP ${r.status}` : r.error?.message}; expected 200 (MCP response) or 401 (sign-in).`,
     why: 'Hosts start with a POST to the URL you give them. A sign-in must start with 401; any other status ends the connection.',
     fix: r.status === 200 ? '' : 'Make the MCP endpoint accept POST with Accept: application/json, text/event-stream, and answer 401 with WWW-Authenticate when a token is needed.',
@@ -509,6 +591,7 @@ async function stepChallenge(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'warn',
+      cause: 'no-challenge',
       summary: `The 401 has ${w ? `a ${w.scheme} challenge` : 'no WWW-Authenticate header'}, not Bearer with resource_metadata.`,
       why: 'Hosts read resource_metadata from WWW-Authenticate to find your OAuth metadata. Without it they guess well-known paths, and some hosts get that wrong.',
       fix: 'Answer unauthenticated requests with: WWW-Authenticate: Bearer resource_metadata="https://<host>/.well-known/oauth-protected-resource<path>".',
@@ -521,6 +604,7 @@ async function stepChallenge(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'warn',
+      cause: 'no-challenge',
       summary: 'The 401 Bearer challenge has no resource_metadata parameter.',
       why: "Claude's docs say it then probes /.well-known/oauth-protected-resource/<path> and the root, but a report shows the claude.ai connector skipping the path-specific URI and sending users to <host>/authorize, which 404s.",
       fix: 'Add resource_metadata="<absolute URL of your protected resource metadata>" to the WWW-Authenticate header.',
@@ -559,6 +643,7 @@ async function stepResource(c: Ctx): Promise<Finding> {
       return {
         step,
         status: 'fail',
+        cause: 'resource-metadata',
         summary: `The 401 points resource_metadata at ${u}, which answers ${r.ok ? `HTTP ${r.status}` : r.error?.message} instead of JSON.`,
         why: 'When the challenge names a metadata URL, clients use only that URL and do not try the well-known paths. With nothing there, they treat your MCP origin as the authorization server, and sign-in opens <host>/authorize, which usually 404s.',
         fix: `Serve the protected resource metadata at ${u}, or point resource_metadata at the URL where it is served.`,
@@ -573,6 +658,7 @@ async function stepResource(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'resource-metadata',
       summary: 'No protected resource metadata (RFC 9728) found.',
       why: 'Without it the host cannot learn where your authorization server is. Claude then treats your MCP origin as the authorization server and opens <host>/authorize, which usually 404s, or reports "Couldn\'t reach the MCP server".',
       fix: `Serve JSON at /.well-known/oauth-protected-resource${c.url.pathname === '/' ? '' : c.url.pathname} with "resource": "${c.entered}" and "authorization_servers": ["<issuer>"], and point to it from WWW-Authenticate.`,
@@ -588,6 +674,7 @@ async function stepResource(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'resource-metadata',
       summary: 'The protected resource metadata has no authorization_servers.',
       fix: 'Add "authorization_servers": ["<your authorization server issuer URL>"].',
       hosts: ALL_HOSTS,
@@ -613,6 +700,7 @@ async function stepResource(c: Ctx): Promise<Finding> {
     return {
       step,
       status: lenient ? 'warn' : 'fail',
+      cause: 'resource-mismatch',
       summary: `"resource" is ${JSON.stringify(resource)}, but the URL is ${JSON.stringify(entered)}${slash ? ' (they differ only by a trailing slash)' : prefix ? ' (same origin, shorter path)' : ''}.`,
       why: strict
         ? 'Claude requires "resource" to equal the URL exactly as the user enters it, including the path (RFC 9728 section 3.3 says the same).'
@@ -643,6 +731,7 @@ async function getJson(c: Ctx, u: string, step: StepId = 'auth.server'): Promise
         blocked: {
           step,
           status: 'fail',
+          cause: 'ua-blocked',
           summary: `A firewall in front of ${host} blocks the user agent ${c.host.short} uses for sign-in ("${c.host.oauthUserAgent}"): ${u} returns ${r.status} to it and 200 to a neutral client.`,
           why: `${c.host.short} fetches discovery documents and calls registration and token endpoints from its own servers with this user agent. A bot rule on the authorization server's host stops sign-in before it starts, even when the MCP server itself is reachable.`,
           fix: `Exempt /.well-known/*, the registration endpoint and the token endpoint on ${host} from bot and user-agent rules${c.host.id === 'claude' ? `, or allow Anthropic's egress ranges ${ANTHROPIC_EGRESS}` : ''}.`,
@@ -687,6 +776,7 @@ async function stepServer(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'server-metadata',
       summary: `No authorization server metadata found for issuer ${issuer}.`,
       why: 'Hosts read RFC 8414 (/.well-known/oauth-authorization-server) or OpenID discovery (/.well-known/openid-configuration). For an issuer with a path, the well-known part goes between the host and the path.',
       fix: `Serve one of: ${asMetadataUrls(issuer).slice(0, 2).join(' or ')}. If the authorization server is on another host, it must be reachable from the host's egress range too.`,
@@ -697,10 +787,24 @@ async function stepServer(c: Ctx): Promise<Finding> {
     };
   }
   const got = String(c.as.issuer ?? '');
-  if (got !== issuer) {
+  let slashWarn: Finding | undefined;
+  if (got !== issuer && (got === `${issuer}/` || issuer === `${got}/`)) {
+    slashWarn = {
+      step,
+      status: 'warn',
+      cause: 'issuer-mismatch',
+      summary: `authorization_servers says ${JSON.stringify(issuer)}, the metadata's issuer is ${JSON.stringify(got)}. They differ only by a trailing slash.`,
+      why: 'The official MCP SDKs accept this difference, but RFC 8414 asks for identical strings, and a stricter client may refuse. Python servers often add the slash without meaning to.',
+      fix: `Make them identical if you can: put ${JSON.stringify(got)} in authorization_servers.`,
+      hosts: ALL_HOSTS,
+      docs: [DOCS.rfc8414],
+      evidence,
+    };
+  } else if (got !== issuer) {
     return {
       step,
       status: 'fail',
+      cause: 'issuer-mismatch',
       summary: `Issuer mismatch: authorization_servers says ${JSON.stringify(issuer)}, the metadata's issuer is ${JSON.stringify(got)}.`,
       why: 'RFC 8414 section 3.3 requires the issuer in the metadata to be identical to the issuer used to find it. Codex and other strict clients reject the server with "Authorization server issuer mismatch"; ChatGPT needs them identical for its stable redirect URI.',
       fix: `Make them identical, character for character (scheme, host, path, trailing slash). Usually: put ${JSON.stringify(got)} in authorization_servers.`,
@@ -716,6 +820,7 @@ async function stepServer(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'no-pkce',
       summary: `The authorization server lists code_challenge_methods_supported ${JSON.stringify(pkce)}, without S256.`,
       why: 'Every host sends S256 PKCE, and spec-compliant clients refuse an authorization server that advertises PKCE methods without S256.',
       fix: 'Implement S256 PKCE and list it: "code_challenge_methods_supported": ["S256"].',
@@ -729,6 +834,7 @@ async function stepServer(c: Ctx): Promise<Finding> {
     const f: Finding = {
       step,
       status: refuses ? 'fail' : 'warn',
+      cause: 'no-pkce',
       summary: 'The authorization server metadata does not include code_challenge_methods_supported.',
       why: refuses
         ? 'ChatGPT documents that servers whose authorization server metadata omits this field are unsupported.'
@@ -743,10 +849,10 @@ async function stepServer(c: Ctx): Promise<Finding> {
   }
   for (const k of ['authorization_endpoint', 'token_endpoint']) {
     if (typeof c.as[k] !== 'string') {
-      return { step, status: 'fail', summary: `The authorization server metadata has no ${k}.`, hosts: ALL_HOSTS, docs: [DOCS.rfc8414], evidence };
+      return { step, status: 'fail', cause: 'server-metadata', summary: `The authorization server metadata has no ${k}.`, hosts: ALL_HOSTS, docs: [DOCS.rfc8414], evidence };
     }
   }
-  if (pkceWarn) return pkceWarn;
+  if (slashWarn ?? pkceWarn) return (slashWarn ?? pkceWarn)!;
   return { step, status: 'pass', summary: `Authorization server metadata OK (issuer ${got}, S256 PKCE).`, evidence };
 }
 
@@ -770,6 +876,7 @@ async function stepRegister(c: Ctx): Promise<Finding> {
   return {
     step,
     status: 'fail',
+    cause: 'no-registration',
     summary: cimd
       ? 'CIMD is advertised but token_endpoint_auth_methods_supported lacks "none", and there is no registration_endpoint.'
       : 'The authorization server offers no way for the host to register itself: no registration_endpoint and no client ID metadata document support.',
@@ -840,6 +947,7 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
     return {
       step: redirectError || other ? step : 'register',
       status: 'fail',
+      cause: other ? 'loopback-refused' : redirectError ? 'redirect-refused' : 'registration-error',
       summary: redirectError
         ? `The authorization server rejects ${c.host.short}'s redirect URI ${primary}: ${own.detail}.`
         : `Dynamic client registration failed: ${own.detail}.`,
@@ -872,6 +980,7 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
       return {
         step,
         status: 'warn',
+        cause: 'loopback-refused',
         summary: `claude.ai's redirect is accepted, but Claude Code's loopback redirect ${cc.join(' and ')} is rejected.`,
         why: "Anthropic's docs say the authorization server must accept both the claude.ai callback and Claude Code's loopback redirect on any port, for both localhost and 127.0.0.1.",
         fix: 'Accept http://localhost/callback and http://127.0.0.1/callback with any port.',
@@ -1016,6 +1125,7 @@ function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Fin
     return {
       step: /redirect/i.test(d) ? 'redirect' : step,
       status: 'fail',
+      cause: /redirect/i.test(d) ? 'redirect-refused' : 'authorize-error',
       summary: `The authorization server sent the user back with error=${e}${d ? `: ${d}` : ''}.`,
       fix: 'Check the authorization request the host sends: response_type=code, S256 PKCE, the resource parameter set to the MCP URL, and the requested scope.',
       hosts: [c.host.id],
@@ -1028,6 +1138,7 @@ function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Fin
     return {
       step: 'auth.server',
       status: 'fail',
+      cause: 'issuer-mismatch',
       summary: `Issuer mismatch in the authorization response: iss=${iss}, metadata issuer=${String(c.as!.issuer)}.`,
       why: 'RFC 9207: clients that validate iss reject the response when it differs from the metadata issuer. Codex always rejects a mismatched iss.',
       fix: 'Return the same issuer string in the iss parameter as in your metadata.',
@@ -1038,10 +1149,10 @@ function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Fin
     };
   }
   if (back.searchParams.get('state') !== state) {
-    return { step, status: 'fail', summary: 'The authorization response did not return the state parameter unchanged.', hosts: ALL_HOSTS, docs: [DOCS.specAuth], evidence };
+    return { step, status: 'fail', cause: 'authorize-error', summary: 'The authorization response did not return the state parameter unchanged.', hosts: ALL_HOSTS, docs: [DOCS.specAuth], evidence };
   }
   c.code = back.searchParams.get('code') ?? undefined;
-  if (!c.code) return { step, status: 'fail', summary: 'Redirected back without a code.', hosts: ALL_HOSTS, evidence };
+  if (!c.code) return { step, status: 'fail', cause: 'authorize-error', summary: 'Redirected back without a code.', hosts: ALL_HOSTS, evidence };
   return { step, status: 'pass', summary: 'Authorization endpoint returned a code without a sign-in page (auto-consent test server).', evidence };
 }
 
@@ -1072,6 +1183,7 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
     return {
       step: 'redirect',
       status: 'fail',
+      cause: 'redirect-refused',
       summary: `The authorization server rejects the redirect URI ${c.redirectUri}: "…${around}…".`,
       why: `${c.host.short} always sends ${c.redirectUri}. Identity providers often show this as an error page instead of redirecting back, so the user sees it in the sign-in window and the host just waits.`,
       fix: `Add ${c.redirectUri} to the client's allowed redirect URIs${c.clientMode === 'cimd' ? ` (the host's client ID metadata document ${c.clientId} lists it)` : ''}.`,
@@ -1097,6 +1209,7 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
     return {
       step: 'redirect',
       status: 'fail',
+      cause: 'redirect-refused',
       summary: `The authorization server rejects the redirect URI ${c.redirectUri}: ${desc}.`,
       why: `${c.host.short} always sends ${c.redirectUri}. An allowlist without it fails before the consent screen.`,
       fix: `Allow ${c.redirectUri} for this client.`,
@@ -1109,6 +1222,7 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
   return {
     step,
     status: 'fail',
+    cause: 'authorize-error',
     summary: `The authorization endpoint answered ${r.ok ? `HTTP ${r.status}` : r.error?.message}: ${desc}.`,
     why: r.status === 404 ? 'A 404 here often means the client built <host>/authorize instead of reading authorization_endpoint, or the endpoint path is wrong.' : undefined,
     fix: 'The authorization endpoint must accept a GET with response_type=code, client_id, redirect_uri, S256 code_challenge, state and resource.',
@@ -1149,6 +1263,7 @@ async function stepToken(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'token-form',
       summary: 'The token endpoint rejects application/x-www-form-urlencoded (415).',
       why: 'Hosts send token and refresh requests form-encoded (RFC 6749). Frameworks that parse only JSON answer 415.',
       fix: 'Register a form-urlencoded body parser on /token (keep JSON for /register).',
@@ -1162,6 +1277,7 @@ async function stepToken(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'token-form',
       summary: `The token endpoint rejects the form-encoded request hosts send: ${String(j?.error_description ?? r.text).slice(0, 160)}.`,
       why: 'RFC 6749 requires application/x-www-form-urlencoded at the token endpoint, and Claude, ChatGPT and the SDKs send exactly that. Consent succeeds, then nothing happens.',
       fix: 'Accept application/x-www-form-urlencoded on /token (JSON only for /register).',
@@ -1175,6 +1291,7 @@ async function stepToken(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'token-error',
       summary: `Code exchange failed: ${r.ok ? `HTTP ${r.status} ${String(j?.error ?? '')} ${String(j?.error_description ?? '')}` : r.error?.message}.`,
       fix: 'The token endpoint must accept the code with the PKCE code_verifier, the same redirect_uri, client_id and resource, and return access_token and token_type.',
       hosts: ALL_HOSTS,
@@ -1197,12 +1314,13 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
   const exp = typeof t.expires_in === 'number' ? t.expires_in : undefined;
   if (typeof t.refresh_token !== 'string') {
     if (exp === undefined) {
-      return { step, status: 'warn', summary: 'No refresh_token and no expires_in. Fine if access tokens never expire; otherwise users will be signed out without warning.' };
+      return { step, status: 'warn', cause: 'no-refresh', summary: 'No refresh_token and no expires_in. Fine if access tokens never expire; otherwise users will be signed out without warning.' };
     }
     const grants = c.as!.grant_types_supported;
     return {
       step,
       status: 'fail',
+      cause: 'no-refresh',
       summary: `Access tokens expire after ${Math.round(exp / 60)} minutes and no refresh_token is issued.`,
       why: 'Without a refresh token the host cannot renew the connection silently. Users see "Connection expired" or "Reconnect" every time the token expires, and long tasks stop mid-way.',
       fix: `Issue a refresh token to public clients (PKCE, no secret)${Array.isArray(grants) && !grants.includes('refresh_token') ? ', and list "refresh_token" in grant_types_supported' : ''}. Rotate it on each use. Some identity providers only issue one when the offline_access scope is requested.`,
@@ -1222,6 +1340,7 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'refresh-refused',
       summary: `The refresh grant fails: ${r.ok ? `HTTP ${r.status} ${String(j?.error ?? '')} ${String(j?.error_description ?? '')}`.trim() : r.error?.message}.`,
       why:
         j?.error === 'invalid_client'
@@ -1264,6 +1383,7 @@ async function stepInitialize(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: blocked ? 'blocked-after-sign-in' : r.status === 401 ? 'token-refused' : 'initialize-error',
       summary: `Authenticated initialize failed: ${describe(r)}.`,
       why: blocked
         ? 'A 403 on the first authenticated request, after sign-in worked, is the signature of an edge rule that blocks the host\'s MCP user agent or IP.'
@@ -1312,6 +1432,7 @@ async function stepToolsList(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'tools-hang',
       summary: `initialize succeeded, but tools/list got no answer within ${c.timeoutMs / 1000} s (${r.error?.code}).`,
       why: 'The host treats a connector with no tool list as unreachable ("Couldn\'t reach" or "No tools"). Common causes: the tools/list handler waits on something that never completes, the server requires session state that was lost (for example several instances behind a load balancer with in-memory sessions), or a proxy holds the response.',
       fix: 'Make tools/list answer quickly and statelessly. If you run several instances, use a stateless server or a shared session store, and keep a proxy from buffering the response.',
@@ -1327,6 +1448,7 @@ async function stepToolsList(c: Ctx): Promise<Finding> {
     return {
       step,
       status: 'fail',
+      cause: 'tools-error',
       summary: `initialize succeeded, but tools/list failed: ${msg?.error ? `${msg.error.code} ${msg.error.message}` : describe(r)}.`,
       why: r.status === 400 || r.status === 404
         ? 'Often a session problem: the server issued Mcp-Session-Id on initialize and rejects the next request, which may arrive at a different instance or without the header.'
@@ -1372,6 +1494,7 @@ async function stepCapabilities(c: Ctx): Promise<Finding> {
       templatesWarn = {
         step,
         status: 'warn',
+        cause: 'capability',
         summary: 'The server advertises "resources" but resources/templates/list returns -32601 Method not found.',
         why: 'Resource templates belong to the resources capability. Clients and gateways that enumerate everything advertised can treat this as a server error; no host is known to fail on it.',
         fix: 'Implement resources/templates/list and return {"resourceTemplates": []}.',
@@ -1386,6 +1509,7 @@ async function stepCapabilities(c: Ctx): Promise<Finding> {
       return {
         step,
         status: 'fail',
+        cause: 'capability',
         summary: `The server advertises "${cap}" but ${method} ${msg?.error ? `returns ${msg.error.code} ${msg.error.message}` : `fails (${describe(r)})`}.`,
         why: 'Clients trust the capabilities in initialize. Gateways and strict clients call every advertised list method and mark the whole server as failed when one errors, so even the tools become unusable.',
         fix: `Either stop advertising "${cap}", or implement ${method} and return an empty list when there is nothing to list.`,
@@ -1398,7 +1522,7 @@ async function stepCapabilities(c: Ctx): Promise<Finding> {
   }
   if (templatesWarn) return templatesWarn;
   if (!caps.tools) {
-    return { step, status: 'warn', summary: 'The server lists tools but does not advertise the "tools" capability; some hosts will not ask for them.', evidence };
+    return { step, status: 'warn', cause: 'capability', summary: 'The server lists tools but does not advertise the "tools" capability; some hosts will not ask for them.', evidence };
   }
   return { step, status: 'pass', summary: checks.length ? `Every advertised capability answers (${checks.map((x) => x[1]).join(', ')}).` : 'Only "tools" is advertised, and it works.', evidence };
 }
@@ -1419,6 +1543,7 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     login: opts.login,
     cloud: opts.cloud,
     issued: [],
+    headers: {},
     notes: [],
   };
   const findings: Finding[] = [];
@@ -1474,5 +1599,5 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     }
   }
   await revokeIssued(c);
-  return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes };
+  return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes, facts: { headers: c.headers, issuer: typeof c.as?.issuer === 'string' ? c.as.issuer : undefined } };
 }
