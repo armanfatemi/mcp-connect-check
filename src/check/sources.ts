@@ -15,6 +15,16 @@ export const SOURCES = {
     'https://github.com/anthropics/claude-ai-mcp/issues/1320',
     'OAuth completes, then nothing reaches /mcp. Cause (reporter, 2026-11-19): AWS WAF Bot Control blocked User-Agent: Claude-User.',
   ),
+  wafAfterSignIn: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1420',
+    'Sign-in succeeds, then "refused Claude\'s request". Cause (reporter): Cloudflare managed rules let discovery through but blocked the authenticated MCP requests.',
+    '2026-12-23',
+  ),
+  cloudBlocked: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1458',
+    '"Couldn\'t reach the MCP server" with no request in the log. One affected server refused 10 of 10 Google Cloud regions and accepted 10 of 10 Amazon ones.',
+    '2026-12-23',
+  ),
   wafMozilla: S(
     'https://github.com/anthropics/claude-ai-mcp/issues/1244',
     '"Couldn\'t check the server"; edge returns 403 to a bare Mozilla/5.0 user agent (later ruled out as that reporter\'s cause).',
@@ -84,6 +94,7 @@ export const SOURCES = {
 /** The issue threads behind each step, cited when a finding names none of its own. */
 export const STEP_SOURCES: Record<string, SourceKey[]> = {
   reach: ['ipv4Only'],
+  network: ['cloudBlocked'],
   firewall: ['wafClaudeUser', 'wafMozilla'],
   transport: ['legacySse'],
   'auth.challenge': ['pathSpecificPrm'],
@@ -94,7 +105,7 @@ export const STEP_SOURCES: Record<string, SourceKey[]> = {
   authorize: ['hardcodedAuthorize'],
   token: ['tokenContentType'],
   refresh: ['noRefresh', 'refreshDaily'],
-  initialize: ['wafClaudeUser'],
+  initialize: ['wafClaudeUser', 'wafAfterSignIn'],
   'tools.list': ['toolsListNeverSent'],
   capabilities: ['capabilityNotHonoured'],
 };

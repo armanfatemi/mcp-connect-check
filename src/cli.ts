@@ -1,18 +1,29 @@
 #!/usr/bin/env node
+import { writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { HOSTS, type HostId } from './hosts.ts';
-import { runCheck } from './check/run.ts';
-import { formatText } from './report.ts';
+import { runCheck, type Report } from './check/run.ts';
+import { terminalLogin } from './login.ts';
+import { formatSummary, formatText } from './report.ts';
+import { shareableHtml, shareableMarkdown } from './share.ts';
+import { runRelay } from './relay/run.ts';
 import { runRecord } from './probe/record.ts';
 
 const USAGE = `Find out why a host will not connect to your remote MCP server.
 
 Usage:
-  npx mcp-connect-check <server-url> [--host claude|claude-code|chatgpt|cursor|vscode|codex]
+  npx mcp-connect-check <server-url> [--host claude|claude-code|chatgpt|cursor|vscode|codex|all]
   npx mcp-connect-check record [--port 8787] [--out ./transcripts] [--no-auth]
+  npx mcp-connect-check relay <server-url> [--port 8787] [--public-url https://…] [--out ./transcripts]
 
 Check options:
   --host <id>       Host to act as (default: claude, the claude.ai custom connector)
+                    "all" checks every host and prints one line each
+  --login           Sign in through your browser, to test the steps after sign-in.
+                    Tools are listed, never called. Tokens stay in memory.
+  --from-cloud      Also test the connection from Google Cloud, the network Claude
+                    uses. Sends your server's hostname to globalping.io
+  --report <file>   Write a report to share (.md or .html), with secrets removed
   --json            Print the report as JSON
   --verbose         Show the requests and responses behind every step
   --timeout <ms>    Per-request timeout (default 10000, Claude's own limit)
@@ -24,6 +35,9 @@ Record options:
   --out <dir>       Where to write transcript.md and transcript.json (default ./transcripts)
   --no-auth         Serve without OAuth
   --public-url <u>  The public base URL if the probe is behind a tunnel
+
+Relay passes a host's requests on to your real server and, when you press
+Ctrl+C, says which side stopped. It takes --port, --out and --public-url.
 `;
 
 async function main(argv: string[]): Promise<number> {
@@ -32,6 +46,9 @@ async function main(argv: string[]): Promise<number> {
     allowPositionals: true,
     options: {
       host: { type: 'string', default: 'claude' },
+      login: { type: 'boolean', default: false },
+      'from-cloud': { type: 'boolean', default: false },
+      report: { type: 'string' },
       json: { type: 'boolean', default: false },
       verbose: { type: 'boolean', default: false },
       timeout: { type: 'string', default: '10000' },
@@ -48,6 +65,17 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(USAGE);
     return positionals.length === 0 && !values.help ? 2 : 0;
   }
+  const usage = (m: string) => {
+    process.stderr.write(m + '\n');
+    return 2;
+  };
+  if (values['public-url'] && !URL.canParse(values['public-url'])) return usage(`Not a URL: ${values['public-url']}`);
+  if (positionals[0] === 'relay') {
+    const upstream = positionals[1] ?? '';
+    if (!URL.canParse(upstream) || !/^https?:$/.test(new URL(upstream).protocol)) return usage('relay needs the URL of your server: npx mcp-connect-check relay https://your-server.example.com/mcp');
+    await runRelay({ upstream, port: Number(values.port), out: values.out!, publicBase: values['public-url'] });
+    return 0;
+  }
   if (positionals[0] === 'record') {
     await runRecord({
       port: Number(values.port),
@@ -57,11 +85,12 @@ async function main(argv: string[]): Promise<number> {
     });
     return 0;
   }
-  const host = values.host as HostId;
-  if (!(host in HOSTS)) {
-    process.stderr.write(`Unknown host "${host}". Choose one of: ${Object.keys(HOSTS).join(', ')}\n`);
-    return 2;
-  }
+  const all = values.host === 'all';
+  if (!all && !Object.hasOwn(HOSTS, values.host!)) return usage(`Unknown host "${values.host}". Choose one of: ${Object.keys(HOSTS).join(', ')}, all`);
+  const hosts = all ? (Object.keys(HOSTS) as HostId[]) : [values.host as HostId];
+  if (values.login && values['no-register']) return usage('--login needs registration, so it cannot be used with --no-register.');
+  if (values.login && all) return usage('--login works with one host at a time.');
+  if (values.report && !/\.(md|html)$/.test(values.report)) return usage('--report needs a file name ending in .md or .html.');
   let url: URL;
   try {
     url = new URL(positionals[0]);
@@ -69,14 +98,24 @@ async function main(argv: string[]): Promise<number> {
     process.stderr.write(`Not a URL: ${positionals[0]}\n`);
     return 2;
   }
-  const report = await runCheck(url.toString(), {
-    host,
-    timeoutMs: Number(values.timeout),
-    allowLocal: values['allow-local'],
-    noRegister: values['no-register'],
-  });
-  process.stdout.write((values.json ? JSON.stringify(report, null, 2) : formatText(report, values.verbose)) + '\n');
-  return report.verdict === 'fail' ? 1 : 0;
+  const reports: Report[] = [];
+  for (const host of hosts) {
+    reports.push(
+      await runCheck(positionals[0], {
+        host,
+        timeoutMs: Number(values.timeout),
+        allowLocal: values['allow-local'],
+        noRegister: values['no-register'],
+        login: values.login ? terminalLogin() : undefined,
+        cloud: values['from-cloud'] ? {} : undefined,
+      }),
+    );
+  }
+  if (values.report) await writeFile(values.report, values.report.endsWith('.html') ? shareableHtml(reports) : shareableMarkdown(reports));
+  const text = all ? formatSummary(reports) : formatText(reports[0], values.verbose);
+  process.stdout.write((values.json ? JSON.stringify(all ? reports : reports[0], null, 2) : text) + '\n');
+  if (values.report) process.stderr.write(`Report written to ${values.report}. Read it through before you share it.\n`);
+  return reports.some((r) => r.verdict === 'fail') ? 1 : 0;
 }
 
 main(process.argv.slice(2)).then(

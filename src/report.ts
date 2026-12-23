@@ -36,8 +36,29 @@ export function formatText(r: Report, verbose = false): string {
     }
   }
   out.push('');
+  for (const n of r.notes) out.push(`Note: ${n}`);
   if (r.verdict === 'fail') out.push(`Result: fails at "${r.failedStep}". Fix that first, then run again.`);
-  else if (r.verdict === 'stopped') out.push('Result: no failure found up to where this tool can go without a real account.');
+  else if (r.verdict === 'stopped') out.push('Result: no failure found up to where this run stopped.');
   else out.push(`Result: no problems found for ${r.hostName}.`);
+  return out.join('\n');
+}
+
+/** One line per host, then the first failure of each distinct kind in full. */
+export function formatSummary(reports: Report[]): string {
+  const out = [`mcp-connect-check ${reports[0].url}`, ''];
+  const seen = new Set<string>();
+  const details: string[] = [];
+  for (const r of reports) {
+    const warns = r.findings.filter((f) => f.status === 'warn').map((f) => f.step);
+    const mark = r.verdict === 'fail' ? 'FAIL' : warns.length ? 'warn' : 'ok  ';
+    const what = r.verdict === 'fail' ? `fails at "${r.failedStep}"` : r.verdict === 'stopped' ? `no failure up to ${r.findings.at(-1)!.step}` : 'no problems found';
+    out.push(`  ${mark}  ${r.host.padEnd(12)} ${what}${warns.length ? ` (warnings: ${warns.join(', ')})` : ''}`);
+    const failing = r.findings.at(-1)!;
+    if (r.verdict !== 'fail' || seen.has(failing.summary)) continue;
+    seen.add(failing.summary);
+    details.push('', `${r.host}: ${failing.summary}`);
+    if (failing.fix) details.push(wrap('Fix: ' + failing.fix, '  '));
+  }
+  out.push(...details, '', 'Run again with --host <id> for the full report on one host.');
   return out.join('\n');
 }

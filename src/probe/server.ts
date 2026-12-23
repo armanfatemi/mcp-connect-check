@@ -30,6 +30,9 @@ export type Fault =
   | 'sseHoldOpen' // answers requests over SSE and keeps the stream open afterwards
   | 'modernOnly200' // rejects legacy initialize with HTTP 200 and a -32022 JSON-RPC error
   | 'redirectSameHost' // /mcp answers 307 to /mcp/ on the same host
+  | 'hostedRedirectOnly' // refuses loopback redirects
+  | 'signInPage' // /authorize shows a consent page; approving it (approve=1) returns the code
+  | 'blockAuthedMcp' // WAF lets sign-in through but returns 403 to MCP requests with a token (claude-ai-mcp#1420)
   | 'resourceTemplatesMissing'; // advertises resources; resources/templates/list -> -32601
 
 export interface LogEntry {
@@ -64,7 +67,7 @@ export interface ProbeServer {
 }
 
 const SECRET_HEADERS = new Set(['authorization', 'cookie', 'set-cookie', 'proxy-authorization']);
-const SECRET_FIELDS = new Set(['code', 'code_verifier', 'refresh_token', 'access_token', 'client_secret']);
+const SECRET_FIELDS = new Set(['code', 'code_verifier', 'refresh_token', 'access_token', 'client_secret', 'token']);
 
 export function redactHeaders(h: http.IncomingHttpHeaders): Record<string, string> {
   const out: Record<string, string> = {};
@@ -140,6 +143,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
     } catch {
       return false;
     }
+    if (faults.has('hostedRedirectOnly')) return u.protocol === 'https:';
     if (faults.has('redirectNotAllowlisted')) return uri === 'https://app.example.com/oauth/callback';
     if (faults.has('redirectLoopbackIpOnly')) {
       if (u.protocol === 'http:') return u.hostname === '127.0.0.1';
@@ -241,6 +245,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           issuer: issuer(),
           authorization_endpoint: `${base}/authorize`,
           token_endpoint: `${base}/token`,
+          revocation_endpoint: `${base}/revoke`,
           response_types_supported: ['code'],
           grant_types_supported: faults.has('noRefreshToken')
             ? ['authorization_code']
@@ -300,6 +305,11 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         if (!p.redirect_uri || !redirectAllowed(p.redirect_uri) || (client && !client.redirect_uris.includes(p.redirect_uri))) {
           return json(400, { error: 'invalid_request', error_description: `redirect_uri not allowed: ${p.redirect_uri}` });
         }
+        if (faults.has('signInPage') && p.approve !== '1') {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<html><body><h1>Sign in</h1><form><button name="approve" value="1">Allow</button></form></body></html>');
+          return finish(200, undefined, 'consent page');
+        }
         const back = new URL(p.redirect_uri);
         if (p.response_type !== 'code' || p.code_challenge_method !== 'S256' || !p.code_challenge) {
           back.searchParams.set('error', 'invalid_request');
@@ -354,6 +364,12 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         return json(400, { error: 'unsupported_grant_type' });
       }
 
+      if (auth && req.method === 'POST' && url.pathname === '/revoke') {
+        accessTokens.delete(form.token);
+        refreshTokens.delete(form.token);
+        return json(200, {});
+      }
+
       // --- Legacy HTTP+SSE transport (2024-11-05) ---
       if (faults.has('legacySseOnly')) {
         if (req.method === 'GET' && url.pathname === mcpPath) {
@@ -396,6 +412,11 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
             const err = m ? ', error="invalid_token"' : '';
             return json(401, { error: m ? 'invalid_token' : 'unauthorized' }, { 'www-authenticate': params + err });
           }
+        }
+        if (auth && faults.has('blockAuthedMcp')) {
+          res.writeHead(403, { 'content-type': 'text/html' });
+          res.end('<html><body>Blocked by managed rules</body></html>');
+          return finish(403, undefined, 'blocked by simulated WAF after sign-in');
         }
         const msg = body as JsonRpc;
         if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {

@@ -123,3 +123,17 @@ step-by-step questions, so these were made without asking.
     local-only rule at the owner's request. `"private": true` stays in
     package.json until the owner publishes to npm. CI runs typecheck and tests on Node 24; `main` takes
     changes through pull requests with CI passing (owner may bypass).
+23. **After v1 (2026-12-23): sign-in, relay, cloud check, reports, CI.** Chosen
+    from recent claude-ai-mcp threads, where most reporters cannot tell which
+    side stopped. Calls made on the way:
+    - Sign-in for hosted hosts uses a separate `localhost` client, because the
+      host's own callback cannot be received here. The host's redirect URI is
+      still tested first. Pasting the callback address is the fallback.
+    - `offline_access` is requested when the authorization server lists it, as
+      Claude was seen doing in claude-ai-mcp#1343 and #1424.
+    - The relay records by allowlist, so an unknown field is dropped, not leaked.
+    - The cloud check is opt-in because it sends the hostname to a third party.
+      It covers Claude only; other hosts' networks are not known.
+    - No hosted web UI yet. The HTML report is the first step.
+    - The CLI now checks the URL as typed. It used to add a slash to a bare
+      origin, which undid that part of decision 21.
