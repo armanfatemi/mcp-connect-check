@@ -1,8 +1,12 @@
 #!/usr/bin/env node
+import { spawn, spawnSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
+import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { HOSTS, type HostId } from './hosts.ts';
 import { runCheck, type Report } from './check/run.ts';
+import { fixLoop } from './fix/loop.ts';
+import { detectEdge, detectIdp, detectProject } from './fix/stack.ts';
 import { terminalLogin } from './login.ts';
 import { formatSummary, formatText } from './report.ts';
 import { shareableHtml, shareableMarkdown } from './share.ts';
@@ -12,6 +16,8 @@ import { runRecord } from './probe/record.ts';
 const USAGE = `Find out why a host will not connect to your remote MCP server.
 
 Usage:
+  npx mcp-connect-check fix <server-url> [--host <id>]     Start here: one problem at a time,
+                                                          with the fix for your setup
   npx mcp-connect-check <server-url> [--host claude|claude-code|chatgpt|cursor|vscode|codex|all]
   npx mcp-connect-check record [--port 8787] [--out ./transcripts] [--no-auth]
   npx mcp-connect-check relay <server-url> [--port 8787] [--public-url https://…] [--out ./transcripts]
@@ -39,6 +45,46 @@ Record options:
 Relay passes a host's requests on to your real server and, when you press
 Ctrl+C, says which side stopped. It takes --port, --out and --public-url.
 `;
+
+/** One question at a time, so that nothing holds the terminal while a sign-in or an agent uses it. */
+async function ask(question: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const closed = new Promise<string>((r) => rl.once('close', () => r('q'))); // Ctrl+C or Ctrl+D
+  try {
+    return await Promise.race([rl.question(question), closed]);
+  } catch {
+    return 'q';
+  } finally {
+    rl.close();
+  }
+}
+
+function claudeCode(prompt: string): Promise<void> {
+  return new Promise((resolve) => {
+    const p = spawn('claude', [prompt], { stdio: 'inherit' });
+    p.on('error', () => resolve());
+    p.on('close', () => resolve());
+  });
+}
+
+async function runFix(entered: string | undefined, host: HostId, timeoutMs: number, allowLocal: boolean): Promise<number> {
+  const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
+  const url = (entered ?? (tty ? await ask('Address of your MCP server: ') : '')).trim();
+  if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) {
+    process.stderr.write('fix needs the URL of your server: npx mcp-connect-check fix https://your-server.example.com/mcp\n');
+    return 2;
+  }
+  const hasClaude = tty && spawnSync('claude', ['--version'], { stdio: 'ignore' }).status === 0;
+  return fixLoop({
+    url,
+    host,
+    check: (login) => runCheck(url, { host, timeoutMs, allowLocal, login: login ? terminalLogin() : undefined }),
+    stack: async (r) => ({ edge: detectEdge(r.facts?.headers ?? {}), idp: detectIdp(r.facts?.issuer), projects: await detectProject(process.cwd()) }),
+    write: (s) => void process.stdout.write(s),
+    ask: tty ? ask : undefined,
+    agent: hasClaude ? claudeCode : undefined,
+  });
+}
 
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
@@ -91,6 +137,10 @@ async function main(argv: string[]): Promise<number> {
   if (values.login && values['no-register']) return usage('--login needs registration, so it cannot be used with --no-register.');
   if (values.login && all) return usage('--login works with one host at a time.');
   if (values.report && !/\.(md|html)$/.test(values.report)) return usage('--report needs a file name ending in .md or .html.');
+  if (positionals[0] === 'fix') {
+    if (all) return usage('fix works with one host at a time.');
+    return runFix(positionals[1], hosts[0], Number(values.timeout), values['allow-local']);
+  }
   let url: URL;
   try {
     url = new URL(positionals[0]);

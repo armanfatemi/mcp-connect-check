@@ -1,0 +1,320 @@
+// Fix recipes: the exact change for a cause, on a given stack.
+//
+// Checked against each project's documentation or source on 2026-12-23; the
+// SDK and nginx ones were also run (scripts/verify-recipes.ts). Where nothing
+// specific is known, the check's own fix is used, never a guess.
+import type { Cause, Finding, Report } from '../check/run.ts';
+import { ANTHROPIC_EGRESS, HOSTS, concreteRedirect } from '../hosts.ts';
+import type { ProjectKind, Stack } from './stack.ts';
+
+export interface Recipe {
+  title: string;
+  steps: string[];
+  code?: string;
+  docs: string[];
+}
+
+export interface RecipeInput {
+  finding: Finding;
+  report: Report;
+  stack: Stack;
+}
+
+interface Vars {
+  host: string;
+  origin: string;
+  path: string;
+  url: string;
+  /** Anthropic's ranges, when the host is Claude; other hosts' ranges are not known here. */
+  ranges?: string[];
+  redirect: string;
+  hostName: string;
+}
+
+const DOC = {
+  cfSkip: 'https://developers.cloudflare.com/waf/custom-rules/skip/options/',
+  cfBot: 'https://developers.cloudflare.com/bots/get-started/bot-fight-mode/',
+  cfAi: 'https://developers.cloudflare.com/bots/additional-configurations/block-ai-bots/',
+  aws: 'https://docs.aws.amazon.com/waf/latest/developerguide/aws-managed-rule-groups-bot.html',
+  awsScope: 'https://docs.aws.amazon.com/waf/latest/developerguide/waf-ai-security-example-scope-down.html',
+  vercel: 'https://vercel.com/docs/vercel-firewall/vercel-waf/managed-rulesets',
+  vercelProtection: 'https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection',
+  nginx: 'https://nginx.org/en/docs/http/ngx_http_proxy_module.html',
+  ts2: 'https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/authorization.md',
+  ts2Legacy: 'https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/legacy-clients.md',
+  ts1: 'https://github.com/modelcontextprotocol/typescript-sdk/tree/v1.x',
+  py: 'https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/run/deploy.md',
+  pyAuth: 'https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/run/authorization.md',
+  fastmcp: 'https://github.com/jlowin/fastmcp/blob/main/docs/deployment/http.mdx',
+  fastmcpAuth: 'https://github.com/jlowin/fastmcp/blob/main/docs/servers/auth/remote-oauth.mdx',
+};
+
+const PROJECT_NAME: Record<ProjectKind, string> = {
+  'ts-v2': 'MCP TypeScript SDK v2',
+  'ts-v1': 'MCP TypeScript SDK v1',
+  'python-v2': 'MCP Python SDK 2.x',
+  'python-v1': 'MCP Python SDK 1.x',
+  fastmcp: 'FastMCP',
+};
+
+type PerProject = Partial<Record<ProjectKind, (v: Vars) => Omit<Recipe, 'title'>>>;
+
+// ---------------------------------------------------------------- firewalls
+
+function firewall(i: RecipeInput, v: Vars): Recipe[] {
+  const from = v.ranges ? ` and ip.src in {${v.ranges.join(' ')}}` : '';
+  const scope = v.ranges ? '' : ' This rule covers everyone, because the addresses this host connects from are not known here. Limit it to your MCP path and /.well-known/.';
+  switch (i.stack.edge) {
+    case 'cloudflare':
+      return [
+        {
+          title: 'Cloudflare: let the host through',
+          steps: [
+            'Security > Settings > Bot traffic > AI Crawler and Agent access policies: set Agent to "Allow (do not block)". A skip rule may not override this setting.',
+            `Security rules > Create rule > Custom rules: paste the expression below, choose the action Skip, and tick "All managed rules" and "All Super Bot Fight Mode rules". Put it above any rule that blocks.${scope}`,
+            'On the Free plan, also turn off Bot Fight Mode (Security > Settings > Bot traffic). No custom rule can skip it.',
+          ],
+          code: `(http.host eq "${v.host}"${from})`,
+          docs: [DOC.cfAi, DOC.cfSkip, DOC.cfBot],
+        },
+      ];
+    case 'aws':
+      return [
+        v.ranges
+          ? {
+              title: 'AWS WAF: allow the host before other rules run',
+              steps: [
+                `Create an IP set with ${v.ranges.join(' and ')}.`,
+                'Add this rule to your web ACL with a lower priority number than every other rule. Lower numbers run first, and Allow ends the evaluation.',
+              ],
+              code: JSON.stringify(
+                {
+                  Name: 'AllowAnthropic',
+                  Priority: 0,
+                  Statement: { IPSetReferenceStatement: { ARN: '<your IP set ARN>' } },
+                  Action: { Allow: {} },
+                  VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: 'AllowAnthropic' },
+                },
+                null,
+                2,
+              ),
+              docs: [DOC.aws],
+            }
+          : {
+              title: 'AWS WAF: keep Bot Control off the MCP paths',
+              steps: [
+                `In the Bot Control rule group, add a scope-down statement so it does not run on ${v.path} and /.well-known/.`,
+                'Overriding CategoryAI alone may not be enough: CategoryHttpLibrary and SignalNonBrowserUserAgent block programs too.',
+              ],
+              docs: [DOC.awsScope, DOC.aws],
+            },
+      ];
+    case 'vercel':
+      return [
+        {
+          title: 'Vercel: let the host through',
+          steps: [
+            `Firewall > add a custom rule: ${v.ranges ? `IP Address is in ${v.ranges.join(', ')}` : `Request Path starts with ${v.path}`}, with the action Bypass.`,
+            'Or turn off blocking of AI assistants with the commands below.',
+            'If the address is a preview deployment, Deployment Protection blocks it. Use the production domain instead.',
+          ],
+          code: 'vercel firewall managed-rulesets update ai-bots --group ai-assistants --action off --yes\nvercel firewall publish',
+          docs: [DOC.vercel, DOC.vercelProtection],
+        },
+      ];
+    default:
+      return [
+        {
+          title: 'Let the host through your firewall',
+          steps: [
+            'Find the rule: look in the log of your firewall, CDN or proxy for the refused request. Your app log will not show it.',
+            `Exempt ${v.path} and /.well-known/ from that rule${v.ranges ? `, or allow ${v.ranges.join(' and ')}` : ''}.`,
+          ],
+          docs: v.ranges ? ['https://platform.claude.com/docs/en/api/ip-addresses'] : [],
+        },
+      ];
+  }
+}
+
+// ---------------------------------------------------------------- SDK settings
+
+const HOST_CHECK: PerProject = {
+  'ts-v2': (v) => ({ steps: ['Name your public hostname when you create the app:'], code: `const app = createMcpExpressApp({ host: '0.0.0.0', allowedHosts: ['${v.host}', 'localhost', '127.0.0.1'] });`, docs: [DOC.ts2] }),
+  'ts-v1': (v) => ({ steps: ['Name your public hostname when you create the app:'], code: `const app = createMcpExpressApp({ host: '0.0.0.0', allowedHosts: ['${v.host}', 'localhost', '127.0.0.1'] });`, docs: [DOC.ts1] }),
+  'python-v2': (v) => ({
+    steps: ['Pass the public hostname where you run the server (run() or streamable_http_app()):'],
+    code: `from mcp.server.transport_security import TransportSecuritySettings\n\nmcp.run(\n    transport="streamable-http",\n    transport_security=TransportSecuritySettings(\n        allowed_hosts=["${v.host}", "${v.host}:*", "localhost:*", "127.0.0.1:*"],\n    ),\n)`,
+    docs: [DOC.py],
+  }),
+  'python-v1': (v) => ({
+    steps: ['Pass the public hostname when you create the server:'],
+    code: `from mcp.server.fastmcp import FastMCP\nfrom mcp.server.transport_security import TransportSecuritySettings\n\nmcp = FastMCP(\n    "my-server",\n    transport_security=TransportSecuritySettings(\n        allowed_hosts=["${v.host}", "${v.host}:*", "localhost:*", "127.0.0.1:*"],\n    ),\n)`,
+    docs: [DOC.py],
+  }),
+  fastmcp: (v) => ({ steps: ['Pass the public hostname where you run the server:'], code: `mcp.run(transport="http", allowed_hosts=["${v.host}"])`, docs: [DOC.fastmcp] }),
+};
+
+const STATELESS: PerProject = {
+  'ts-v2': () => ({ steps: ['createMcpHandler answers each request on its own, with no session to lose. Pass it a function that builds a new server:'], code: 'const node = toNodeHandler(createMcpHandler(buildServer));\napp.all("/mcp", (req, res) => void node(req, res, req.body));', docs: [DOC.ts2Legacy] }),
+  'ts-v1': () => ({
+    steps: ['Answer each POST with a new server and transport, and no session:'],
+    code: 'app.post("/mcp", async (req, res) => {\n  const server = buildServer();\n  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });\n  res.on("close", () => { transport.close(); server.close(); });\n  await server.connect(transport);\n  await transport.handleRequest(req, res, req.body);\n});',
+    docs: [DOC.ts1],
+  }),
+  'python-v2': () => ({ steps: ['Turn sessions off where you run the server:'], code: 'mcp.run(transport="streamable-http", stateless_http=True)', docs: [DOC.py] }),
+  'python-v1': () => ({ steps: ['Turn sessions off when you create the server:'], code: 'mcp = FastMCP("my-server", stateless_http=True)', docs: [DOC.py] }),
+  fastmcp: () => ({ steps: ['Turn sessions off where you run the server:'], code: 'mcp.run(transport="http", stateless_http=True)', docs: [DOC.fastmcp] }),
+};
+
+const STREAMABLE: PerProject = {
+  'ts-v2': () => ({ steps: ['Serve the endpoint with createMcpHandler. It speaks Streamable HTTP to old and new clients:'], code: 'const node = toNodeHandler(createMcpHandler(buildServer));\napp.all("/mcp", (req, res) => void node(req, res, req.body));', docs: [DOC.ts2Legacy] }),
+  'ts-v1': STATELESS['ts-v1']!,
+  'python-v2': () => ({ steps: ['Change the transport. The address then ends in /mcp:'], code: 'mcp.run(transport="streamable-http")', docs: [DOC.py] }),
+  'python-v1': () => ({ steps: ['Change the transport. The address then ends in /mcp:'], code: 'mcp.run(transport="streamable-http")', docs: [DOC.py] }),
+  fastmcp: () => ({ steps: ['Change the transport. The address then ends in /mcp:'], code: 'mcp.run(transport="http")', docs: [DOC.fastmcp] }),
+};
+
+const METADATA: PerProject = {
+  'ts-v2': (v) => ({
+    steps: ['Serve the metadata, and point the 401 at it. "verifier" is your token check, "oauthMetadata" your sign-in server\'s metadata:'],
+    code: `import { getOAuthProtectedResourceMetadataUrl, mcpAuthMetadataRouter, requireBearerAuth } from '@modelcontextprotocol/express';\n\nconst url = new URL('${v.url}');\napp.use(mcpAuthMetadataRouter({ oauthMetadata, resourceServerUrl: url }));\nconst auth = requireBearerAuth({ verifier, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(url) });\napp.all('${v.path}', auth, handler);`,
+    docs: [DOC.ts2],
+  }),
+  'ts-v1': (v) => ({
+    steps: ['Serve the metadata, and point the 401 at it. "verifier" is your token check, "oauthMetadata" your sign-in server\'s metadata:'],
+    code: `import { getOAuthProtectedResourceMetadataUrl, mcpAuthMetadataRouter } from '@modelcontextprotocol/sdk/server/auth/router.js';\nimport { requireBearerAuth } from '@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js';\n\nconst url = new URL('${v.url}');\napp.use(mcpAuthMetadataRouter({ oauthMetadata, resourceServerUrl: url }));\nconst auth = requireBearerAuth({ verifier, resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(url) });\napp.all('${v.path}', auth, handler);`,
+    docs: [DOC.ts1],
+  }),
+  'python-v2': (v) => pythonAuth(v, 'from mcp.server.mcpserver import MCPServer', 'MCPServer'),
+  'python-v1': (v) => pythonAuth(v, 'from mcp.server.fastmcp import FastMCP', 'FastMCP'),
+  fastmcp: (v) => ({
+    steps: [`Give the public address without ${v.path}. FastMCP adds the path itself:`],
+    code: `from fastmcp.server.auth import RemoteAuthProvider\nfrom pydantic import AnyHttpUrl\n\nauth = RemoteAuthProvider(\n    token_verifier=token_verifier,\n    authorization_servers=[AnyHttpUrl("https://<your sign-in server>")],\n    base_url="${v.origin}",\n)\nmcp = FastMCP("my-server", auth=auth)`,
+    docs: [DOC.fastmcpAuth],
+  }),
+};
+
+function pythonAuth(v: Vars, imports: string, cls: string): Omit<Recipe, 'title'> {
+  return {
+    steps: ['Set resource_server_url to the full address users enter:'],
+    code: `${imports}\nfrom mcp.server.auth.settings import AuthSettings\n\nmcp = ${cls}(\n    "my-server",\n    token_verifier=token_verifier,\n    auth=AuthSettings(\n        issuer_url="https://<your sign-in server>",\n        resource_server_url="${v.url}",\n        required_scopes=[],\n    ),\n)`,
+    docs: [DOC.pyAuth],
+  };
+}
+
+const nginx = (v: Vars): Recipe => ({
+  title: 'nginx: pass requests through unchanged',
+  steps: [
+    'Use your own port, and no path or slash after it in proxy_pass. A path there rewrites the address, so /.well-known/ requests reach the wrong place.',
+    'proxy_buffering is on by default and holds streamed answers back.',
+  ],
+  code: `location ${v.path === '/' ? '/' : v.path} {\n    proxy_pass http://127.0.0.1:3000;\n    proxy_http_version 1.1;\n    proxy_buffering off;\n    proxy_read_timeout 3600s;\n    proxy_set_header Host $host;\n}${v.path === '/' ? '' : '\nlocation /.well-known/ {\n    proxy_pass http://127.0.0.1:3000;\n    proxy_set_header Host $host;\n}'}`,
+  docs: [DOC.nginx],
+});
+
+// ---------------------------------------------------------------- sign-in servers
+
+function registration(i: RecipeInput, v: Vars): Recipe[] {
+  switch (i.stack.idp) {
+    case 'auth0':
+      return [{ title: 'Auth0: let hosts register themselves', steps: ['Settings > Advanced: turn on Dynamic Client Registration (DCR).', 'On your API, set Default Permissions for Third-Party Applications, because clients that register themselves are third-party apps.', 'Promote the connections you sign in with to domain level.'], docs: ['https://auth0.com/docs/get-started/applications/dynamic-client-registration'] }];
+    case 'keycloak':
+      return [{ title: 'Keycloak: let hosts register themselves', steps: ['Dynamic registration is refused until you allow it: fill in Trusted Hosts under Client Registration Policies.', 'Keycloak’s MCP guide has the exact settings, including the newer client ID metadata documents.'], docs: ['https://www.keycloak.org/securing-apps/mcp-authz-server', 'https://www.keycloak.org/securing-apps/client-registration'] }];
+    case 'entra':
+      return [
+        {
+          title: 'Microsoft Entra: it has no dynamic registration',
+          steps: [
+            ...(v.ranges ? ['Preview option: Entra supports client ID metadata documents for Claude. It needs a special authorization_servers address, see the first link.'] : []),
+            `Otherwise register the host by hand: App registrations > your app > Authentication > Add Redirect URI > Web > ${v.redirect}`,
+            `Then give users the client ID and secret to enter in ${v.hostName}.`,
+          ],
+          docs: ['https://learn.microsoft.com/en-us/entra/agent-id/client-id-metadata-documents', 'https://learn.microsoft.com/en-us/entra/agent-id/secure-mcp-server-with-entra-id'],
+        },
+      ];
+    case 'workos':
+      return [{ title: 'WorkOS AuthKit: let hosts register themselves', steps: ['Connect > Configuration: turn on Client ID Metadata Document. It is off by default.', 'Turn on Dynamic Client Registration too, for hosts that need it.'], docs: ['https://workos.com/docs/authkit/mcp'] }];
+    case 'clerk':
+      return [{ title: 'Clerk: let hosts register themselves', steps: ['OAuth applications > Settings > Client onboarding: turn on Publish CIMD support, with Client admission set to "Any compatible CIMD client".', 'Or turn on Publish DCR support.'], docs: ['https://clerk.com/docs/guides/configure/auth-strategies/oauth/client-id-metadata-documents'] }];
+    default:
+      return [];
+  }
+}
+
+function redirect(i: RecipeInput, v: Vars): Recipe[] {
+  const add = i.stack.idp === 'auth0' ? 'Auth0: Applications > your app > Settings > Allowed Callback URLs.' : i.stack.idp === 'entra' ? 'Entra: App registrations > your app > Authentication > Add Redirect URI > Web.' : "Add it to the client's allowed redirect URIs on your sign-in server.";
+  return [{ title: `Allow ${v.hostName}'s callback address`, steps: [add, 'Copy it exactly. Most sign-in servers compare the whole address.'], code: v.redirect, docs: [] }];
+}
+
+function refresh(i: RecipeInput): Recipe[] {
+  const docs: Partial<Record<NonNullable<Stack['idp']>, [string, string]>> = {
+    auth0: ['Auth0: turn on Allow Offline Access on your API.', 'https://auth0.com/docs/secure/tokens/refresh-tokens/get-refresh-tokens'],
+    keycloak: ['Keycloak: keep offline_access as an optional client scope, and give users the offline_access realm role.', 'https://www.keycloak.org/docs/latest/server_admin/index.html'],
+    entra: ['Entra issues a refresh token only when offline_access is requested.', 'https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc'],
+    workos: ['AuthKit issues a refresh token when offline_access is requested.', 'https://workos.com/docs/authkit/mcp'],
+  };
+  const d = i.stack.idp && docs[i.stack.idp];
+  if (!d) return [];
+  return [{ title: 'Get refresh tokens issued', steps: [d[0], 'Hosts ask for offline_access only if it is in scopes_supported in the sign-in server’s metadata, so check that it is listed there.'], docs: [d[1]] }];
+}
+
+// ---------------------------------------------------------------- lookup
+
+function perProject(table: PerProject, title: string, i: RecipeInput, v: Vars): Recipe[] {
+  return i.stack.projects.flatMap((p) => {
+    const r = table[p.kind]?.(v);
+    return r ? [{ title: `${PROJECT_NAME[p.kind]}: ${title}`, ...r }] : [];
+  });
+}
+
+const cloudMessage = (v: Vars): Recipe => ({
+  title: 'Ask your hosting provider to stop filtering these addresses',
+  steps: ['First check your own firewall. If it is not the cause, send your provider this:'],
+  code: `Connections to ${v.host} from Google Cloud (AS396982) are dropped before they reach my server. The same connections work from other networks. Please check your network filtering and DDoS protection, and allow ${(v.ranges ?? []).join(' and ') || 'these connections'}.`,
+  docs: ['https://platform.claude.com/docs/en/api/ip-addresses'],
+});
+
+export function recipesFor(i: RecipeInput): Recipe[] {
+  const host = HOSTS[i.report.host];
+  const u = new URL(i.report.url);
+  const v: Vars = {
+    host: u.hostname,
+    origin: u.origin,
+    path: u.pathname,
+    url: u.origin + u.pathname,
+    ranges: host.id === 'claude' ? ANTHROPIC_EGRESS.split(' and ') : undefined,
+    redirect: concreteRedirect(host.redirectUris[0]),
+    hostName: host.short,
+  };
+  const project = (t: PerProject, title: string) => perProject(t, title, i, v);
+  const viaNginx = i.stack.edge === 'nginx' ? [nginx(v)] : [];
+  const by: Partial<Record<Cause, () => Recipe[]>> = {
+    'ua-blocked': () => firewall(i, v),
+    blocked: () => firewall(i, v),
+    'blocked-after-sign-in': () => firewall(i, v),
+    'cloud-blocked': () => [cloudMessage(v)],
+    'host-check': () => project(HOST_CHECK, 'accept your public hostname'),
+    'modern-only': () =>
+      i.stack.projects.some((p) => p.kind === 'ts-v2')
+        ? [{ title: `${PROJECT_NAME['ts-v2']}: answer older clients too`, steps: ["createMcpHandler does this by default. Remove { legacy: 'reject' } from its options."], docs: [DOC.ts2Legacy] }]
+        : [],
+    'legacy-sse': () => project(STREAMABLE, 'serve Streamable HTTP'),
+    'reply-unreadable': () => viaNginx,
+    'tools-hang': () => [...viaNginx, ...project(STATELESS, 'answer without sessions')],
+    'tools-error': () => project(STATELESS, 'answer without sessions'),
+    'no-challenge': () => project(METADATA, 'publish the sign-in metadata'),
+    'resource-metadata': () => [...project(METADATA, 'publish the sign-in metadata'), ...viaNginx],
+    'resource-mismatch': () => project(METADATA, 'use the address users enter'),
+    'no-registration': () => registration(i, v),
+    'registration-error': () => registration(i, v),
+    'redirect-refused': () => redirect(i, v),
+    'token-form': () =>
+      i.stack.projects.some((p) => p.kind.startsWith('ts-'))
+        ? [{ title: 'Express: read form-encoded requests', steps: ['Add this before your /token route:'], code: 'app.use(express.urlencoded({ extended: false }));', docs: ['https://expressjs.com/en/api.html#express.urlencoded'] }]
+        : [],
+    'no-refresh': () => refresh(i),
+  };
+  const specific = (i.finding.cause && by[i.finding.cause]?.()) || [];
+  if (specific.length) return specific;
+  return [{ title: 'What to change', steps: [i.finding.fix || i.finding.why || i.finding.summary], docs: i.finding.docs ?? [] }];
+}

@@ -72,3 +72,26 @@ test('a bare origin is checked as typed, without an added slash', async () => {
     await probe.close();
   }
 });
+
+test('fix prints the problem and its fix, and exits 1', async () => {
+  const probe = await startProbe({ faults: ['hostCheck421'] });
+  try {
+    const r = await cli(['fix', probe.url, '--allow-local', '--timeout', '1500']);
+    assert.equal(r.code, 1, r.err);
+    assert.match(r.out, /Problem: The server refuses requests for the hostname/);
+    assert.match(r.out, /How to fix it/);
+  } finally {
+    await probe.close();
+  }
+});
+
+test('a check of a hostname exits as soon as it is done, not after the DNS timeout', async () => {
+  const probe = await startProbe({});
+  try {
+    const t0 = Date.now();
+    const r = await cli([`http://localhost:${probe.port}/mcp`, '--allow-local', '--no-register', '--timeout', '6000']);
+    assert.ok(Date.now() - t0 < 4000, `took ${Date.now() - t0} ms\n${r.out}`);
+  } finally {
+    await probe.close();
+  }
+});

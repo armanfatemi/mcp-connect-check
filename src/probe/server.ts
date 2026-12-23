@@ -31,6 +31,9 @@ export type Fault =
   | 'modernOnly200' // rejects legacy initialize with HTTP 200 and a -32022 JSON-RPC error
   | 'redirectSameHost' // /mcp answers 307 to /mcp/ on the same host
   | 'hostedRedirectOnly' // refuses loopback redirects
+  | 'hostCheck421' // DNS-rebinding protection rejects the public hostname (Python SDK)
+  | 'hostCheck403' // the same, as the TypeScript SDK answers it
+  | 'issuerTrailingSlash' // authorization_servers has one slash more than the issuer (Python SDK, pydantic URLs)
   | 'signInPage' // /authorize shows a consent page; approving it (approve=1) returns the code
   | 'blockAuthedMcp' // WAF lets sign-in through but returns 403 to MCP requests with a token (claude-ai-mcp#1420)
   | 'resourceTemplatesMissing'; // advertises resources; resources/templates/list -> -32601
@@ -62,6 +65,8 @@ export interface ProbeOptions {
 export interface ProbeServer {
   url: string; // MCP endpoint URL
   base: string;
+  /** The port it listens on, which can differ from the one in `base`. */
+  port: number;
   log: LogEntry[];
   close(): Promise<void>;
 }
@@ -230,7 +235,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         if (faults.has('noResourceMetadataParam') && !pathSpecific) return json(404, { error: 'not_found' });
         return json(200, {
           resource: resourceUrl(),
-          authorization_servers: [base],
+          authorization_servers: [faults.has('issuerTrailingSlash') ? `${base}/` : base],
           scopes_supported: ['mcp'],
           bearer_methods_supported: ['header'],
         });
@@ -403,6 +408,12 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           res.end();
           return finish(405);
         }
+        if (faults.has('hostCheck421')) {
+          res.writeHead(421, { 'content-type': 'text/plain' });
+          res.end('Misdirected Request');
+          return finish(421);
+        }
+        if (faults.has('hostCheck403')) return json(403, { jsonrpc: '2.0', error: { code: -32000, message: `Invalid Host: ${req.headers.host}` }, id: null });
         if (auth) {
           const m = /^Bearer (.+)$/i.exec(String(req.headers.authorization ?? ''));
           if (!m || !accessTokens.has(m[1])) {
@@ -508,6 +519,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
   return {
     url: `${base}${pathSuffix || '/'}`,
     base,
+    port: addr.port,
     log,
     close: () =>
       new Promise<void>((resolve) => {
