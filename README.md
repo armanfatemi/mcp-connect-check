@@ -84,6 +84,7 @@ address of your sign-in server. It has specific fixes for:
 - **Firewalls and proxies:** Cloudflare, AWS WAF, Vercel, LiteSpeed's CAPTCHA and nginx
 - **WordPress:** the official MCP Adapter and MCP plugins, on Apache, nginx or LiteSpeed: lost
   `Authorization` headers, a blocked `/.well-known/`, permalinks, a closed REST API, no OAuth
+- **Self-hosted:** n8n and Home Assistant: public address, proxies, tokens
 - **Sign-in servers:** Auth0, Keycloak, Microsoft Entra, WorkOS AuthKit, Clerk, Salesforce,
   Google and GitHub
 

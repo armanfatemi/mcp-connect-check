@@ -1,17 +1,18 @@
 // Fix recipes: the exact change for a cause, on a given stack.
 //
 // Checked against each project's documentation or source on 2026-12-23; the
-// SDK, nginx, WordPress and LiteSpeed ones were also run (scripts/verify-*.ts,
+// SDK, nginx, WordPress, n8n, Home Assistant and LiteSpeed ones were also run (scripts/verify-*.ts,
 // and DECISIONS 30 for LiteSpeed), except the one for port 443. Where nothing
 // specific is known, the check's own fix is used, never a guess.
 import type { Cause, Finding, Report } from '../check/run.ts';
 import { DOCS } from '../check/sources.ts';
 import { ANTHROPIC_EGRESS, HOSTS, concreteRedirect } from '../hosts.ts';
+import { privateAddress, selfHosted } from './self-hosted.ts';
 import type { ProjectKind, Stack } from './stack.ts';
 
 export interface Recipe {
   /** Lets the web page find its own, plainer words for this recipe. */
-  id?: 'wp-rest-closed' | 'wp-well-known' | 'wp-no-sign-in' | 'wp-no-route' | 'wp-permalinks';
+  id?: 'wp-rest-closed' | 'wp-well-known' | 'wp-no-sign-in' | 'wp-no-route' | 'wp-permalinks' | 'own-setting';
   title: string;
   steps: string[];
   code?: string;
@@ -24,7 +25,7 @@ export interface RecipeInput {
   stack: Stack;
 }
 
-interface Vars {
+export interface Vars {
   host: string;
   origin: string;
   path: string;
@@ -593,7 +594,11 @@ export function recipesFor(i: RecipeInput): Recipe[] {
   };
   const onWordPress = i.stack.wordpress ? wordpress(i, v) : [];
   if (onWordPress.length) return onWordPress;
+  const own = selfHosted(i, v);
+  if (own.length) return own;
   const specific = (i.finding.cause && by[i.finding.cause]?.()) || [];
   if (specific.length) return specific;
+  const local = privateAddress(i, v);
+  if (local.length) return local;
   return [{ title: 'What to change', steps: [i.finding.fix || i.finding.why || i.finding.summary], docs: i.finding.docs ?? [] }];
 }

@@ -352,6 +352,14 @@ test('on WordPress the advice names WordPress, and a closed site is not blamed o
   assert.deepEqual(r.warnings, [], 'one fault gives one answer');
 });
 
+test('a setting of n8n is not blamed on a firewall or a developer', () => {
+  const r = view(report({ cause: 'blocked', evidence: ['POST initialize: HTTP 403 Authorization data is wrong!'] })).problem!;
+  assert.match(r.title, /^n8n/);
+  assert.match(r.who, /You can do this yourself/);
+  assert.equal(r.letter, undefined);
+  assert.deepEqual(r.perSdk, []);
+});
+
 test('a server fault is not called a wrong address, and a block elsewhere names the sign-in service', () => {
   assert.match(view(report({ cause: 'not-mcp', summary: 'POST initialize got HTTP 502; expected 200' })).problem!.title, /error of its own/);
   const a = view(report({ cause: 'ua-blocked', step: 'auth.server', summary: 'A firewall in front of login.example blocks the user agent Claude uses for sign-in' })).problem!;

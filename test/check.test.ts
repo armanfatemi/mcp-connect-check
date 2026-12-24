@@ -1,5 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { startProbe } from '../src/probe/server.ts';
 import { runCheck } from '../src/check/run.ts';
 import { formatText } from '../src/report.ts';
@@ -75,4 +77,28 @@ test('sign-in asks for the resource each host documents or implements', async ()
 
 test('the definition of done names eight required fixtures, all present', () => {
   assert.ok(FIXTURES.filter((f) => f.required).length >= 8);
+});
+
+test('Claude is warned when an open server shares its origin with a sign-in server', async () => {
+  const probe = await startProbe({ auth: false });
+  // Another product on the same hostname, as with an open n8n trigger next to n8n's own sign-in.
+  const front = http.createServer(async (req, res) => {
+    if (req.url === '/.well-known/oauth-authorization-server') return void res.writeHead(200, { 'content-type': 'application/json' }).end('{"issuer":"https://x.example","authorization_endpoint":"https://x.example/authorize"}');
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    const r = await fetch(probe.base + req.url, { method: req.method, headers: { 'content-type': 'application/json', accept: String(req.headers.accept ?? '*/*') }, body: chunks.length ? Buffer.concat(chunks) : undefined });
+    res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'text/plain' }).end(await r.text());
+  });
+  await new Promise<void>((r) => front.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${(front.address() as AddressInfo).port}/mcp`;
+    const [claude, code] = await Promise.all((['claude', 'claude-code'] as const).map((host) => runCheck(url, { host, allowLocal: true, timeoutMs: 1500 })));
+    assert.equal(claude.verdict, 'pass', formatText(claude));
+    assert.deepEqual(claude.findings.filter((f) => f.status === 'warn').map((f) => f.cause), ['sign-in-forced']);
+    assert.deepEqual(code.findings.filter((f) => f.status === 'warn'), []);
+  } finally {
+    front.closeAllConnections();
+    front.close();
+    await probe.close();
+  }
 });

@@ -6,6 +6,7 @@ import type { Report } from '../check/run.ts';
 
 export type Edge = 'cloudflare' | 'aws' | 'vercel' | 'nginx';
 export type Idp = 'auth0' | 'keycloak' | 'entra' | 'workos' | 'clerk' | 'salesforce' | 'google' | 'github';
+export type SelfHosted = 'n8n' | 'home-assistant';
 export type ProjectKind = 'ts-v2' | 'ts-v1' | 'python-v2' | 'python-v1' | 'fastmcp';
 
 export interface Project {
@@ -19,6 +20,7 @@ export interface Stack {
   idp?: Idp;
   projects: Project[];
   wordpress?: boolean;
+  selfHosted?: SelfHosted;
 }
 
 export function detectEdge(h: Record<string, string>): Edge | undefined {
@@ -51,14 +53,29 @@ export function detectWordPress(h: Record<string, string>, url: string): boolean
   return /\/wp-json(\/|$)/.test(u.pathname) || u.searchParams.has('rest_route');
 }
 
+/** Neither names itself in a header, so this goes by their own addresses and error texts. */
+export function detectSelfHosted(r: Report): SelfHosted | undefined {
+  const { pathname } = new URL(r.url);
+  const seen = r.findings.flatMap((f) => [f.summary, f.address ?? '', ...(f.evidence ?? [])]).join('\n');
+  if (pathname.endsWith('/mcp-server/http') || /\/mcp-oauth\/authorize|The requested webhook .*is not registered|Authorization data is wrong!|"MCP access is disabled"/.test(seen)) return 'n8n';
+  // 5678 is n8n's own port. It shows up when n8n does not know its public address.
+  if (/\/mcp(-test)?\//.test(pathname) && /https?:\/\/[^\s"/]+:5678\/(mcp|\.well-known)\//.test(seen)) return 'n8n';
+  if (/home-assistant\.io\//.test(seen)) return 'home-assistant';
+  // Many apps use /api/mcp, so its way of writing errors has to be there too.
+  if (/\/api\/mcp\/?$/.test(pathname) && /\(text\/plain\) (400: Bad Request|401: Unauthorized|403: Forbidden|404: Not Found)/.test(seen)) return 'home-assistant';
+  return undefined;
+}
+
 export async function detectStack(r: Report, dir: string): Promise<Stack> {
   const headers = r.facts?.headers ?? {};
+  const has = (f: string) => access(path.join(dir, f)).then(() => true, () => false);
   const inSite = () => Promise.any(['wp-config.php', 'wp-content'].map((f) => access(path.join(dir, f)))).then(() => true, () => false);
   return {
     edge: detectEdge(headers),
     idp: detectIdp(r.facts?.issuer),
     projects: await detectProject(dir),
     wordpress: detectWordPress(headers, r.url) || (await inSite()),
+    selfHosted: detectSelfHosted(r) ?? ((await has('.HA_VERSION')) ? 'home-assistant' : undefined),
   };
 }
 

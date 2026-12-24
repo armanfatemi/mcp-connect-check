@@ -62,6 +62,10 @@ export const SOURCES = {
     'https://github.com/anthropics/claude-ai-mcp/issues/1212',
     '401 without resource_metadata; Claude falls back to <host>/authorize (404). No registration_endpoint, no CIMD.',
   ),
+  forcedSignIn: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/713',
+    'An open MCP server, and Claude demands the sign-in of another server on the same origin.',
+  ),
   cannotRegister: S(
     'https://github.com/anthropics/claude-ai-mcp/issues/705',
     '"Couldn\'t register with <server>\'s sign-in service ... or add an OAuth Client ID".',

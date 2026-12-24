@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startProbe, type Fault } from '../src/probe/server.ts';
 import { CAUSES, runCheck, type Report } from '../src/check/run.ts';
-import { detectEdge, detectIdp, detectProject, detectStack, detectWordPress, type Stack } from '../src/fix/stack.ts';
+import { detectEdge, detectIdp, detectProject, detectSelfHosted, detectStack, detectWordPress, type Stack } from '../src/fix/stack.ts';
 import { recipesFor, type RecipeInput } from '../src/fix/recipes.ts';
 import { agentPrompt, fixLoop } from '../src/fix/loop.ts';
 import type { HostId } from '../src/hosts.ts';
@@ -47,6 +47,8 @@ const stacks: Stack[] = [
   ...(['auth0', 'keycloak', 'entra', 'workos', 'clerk'] as const).map((idp) => ({ idp, projects: [] })),
   ...(['ts-v2', 'ts-v1', 'python-v2', 'python-v1', 'fastmcp'] as const).map((kind) => ({ projects: [{ kind, file: 'x' }] })),
   { projects: [], wordpress: true },
+  { projects: [], selfHosted: 'n8n' },
+  { projects: [], selfHosted: 'home-assistant' },
 ];
 
 function input(cause: RecipeInput['finding']['cause'], stack: Stack, host: HostId = 'claude'): RecipeInput {
@@ -107,6 +109,9 @@ test('WordPress is known by its REST API link, its address or its folder', async
   assert.equal((await detectStack(r, dir)).wordpress, false);
   await writeFile(path.join(dir, 'wp-config.php'), '<?php');
   assert.equal((await detectStack(r, dir)).wordpress, true);
+  assert.equal((await detectStack(r, dir)).selfHosted, undefined);
+  await writeFile(path.join(dir, '.HA_VERSION'), '2026.12.3');
+  assert.equal((await detectStack(r, dir)).selfHosted, 'home-assistant');
 });
 
 test('a token WordPress never saw is a lost header, but only where a server drops it', () => {
@@ -144,6 +149,66 @@ test('a plugin without OAuth gets both ways to sign in', () => {
   const [r] = wordpress('https://example.com/wp-json/mcp/x', { cause: 'resource-metadata', summary: 'No protected resource metadata (RFC 9728) found.' });
   assert.match(r.title, /way to sign in/);
   assert.match(r.code!, /Basic/);
+});
+
+/** What the check saw at a self-hosted product, and the first recipe for it, with the product detected from that alone. */
+function selfHosted(url: string, finding: Partial<RecipeInput['finding']>, headers: Record<string, string> = {}, host: HostId = 'claude') {
+  const i = input(finding.cause, { projects: [] }, host);
+  Object.assign(i.finding, finding);
+  i.report.url = url;
+  i.report.facts = { headers };
+  i.stack.selfHosted = detectSelfHosted(i.report);
+  return { product: i.stack.selfHosted, ...recipesFor(i)[0] };
+}
+
+test('n8n: sign-in at a private address leads to the setting for that endpoint', () => {
+  const f = (u: string) => ({ step: 'auth.resource' as const, cause: 'resource-metadata' as const, summary: `The 401 points resource_metadata at ${u}, which cannot be reached (ECONNREFUSED).` });
+  for (const u of ['http://localhost:5678/.well-known/oauth-protected-resource/mcp/x', 'https://n8n.example.com:5678/.well-known/oauth-protected-resource/mcp/x']) {
+    const r = selfHosted('https://n8n.example.com/mcp/x', f(u));
+    assert.equal(r.product, 'n8n');
+    assert.equal(r.code, 'N8N_EDITOR_BASE_URL=https://n8n.example.com/\nWEBHOOK_URL=https://n8n.example.com/');
+  }
+  const split = { step: 'auth.resource' as const, cause: 'resource-mismatch' as const, summary: '"resource" is "https://n8n.example.com/mcp-server/http", but the URL is "https://mcp.example.com/mcp-server/http".' };
+  assert.equal(selfHosted('https://mcp.example.com/mcp-server/http', split).code, 'N8N_MCP_BASE_URL=https://mcp.example.com');
+});
+
+test('n8n: its own refusals are not taken for a firewall or a wrong path', () => {
+  const token = (host: HostId) => selfHosted('https://n8n.example.com/mcp/x', { cause: 'blocked', evidence: ['POST initialize: HTTP 403 Authorization data is wrong!'] }, {}, host);
+  assert.match(token('claude').title, /fixed token/);
+  assert.match(token('claude').steps[1], /request header/);
+  assert.match(token('claude-code').steps[1], /claude mcp add --transport http/);
+  assert.equal(token('chatgpt').steps.length, 1, 'only hosts known to send a header get that advice');
+  const unknown = (url: string) => selfHosted(url, { cause: 'not-mcp', evidence: ['HTTP 404 (application/json) {"code":404,"message":"The requested webhook \\"POST x\\" is not registered."}'] });
+  assert.match(unknown('https://n8n.example.com/mcp-test/x').steps[0], /test address/);
+  assert.match(unknown('https://n8n.example.com/mcp/x/sse').steps[1], /no \/sse/);
+  assert.match(selfHosted('https://n8n.example.com/mcp-server/http', { cause: 'not-mcp', evidence: ['HTTP 404 {"message":"MCP access is disabled"}'] }).title, /turn on MCP access/);
+});
+
+test('Home Assistant is known by its own errors, not by /api/mcp alone', () => {
+  const at = (evidence: string, cause: RecipeInput['finding']['cause'] = 'not-mcp', url = 'https://ha.example.com/api/mcp') => selfHosted(url, { cause, evidence: [evidence] });
+  assert.match(at('POST initialize: HTTP 400 (text/plain) 400: Bad Request').title, /trust your proxy/);
+  assert.match(at('POST initialize: HTTP 404 (text/plain) 404: Not Found').title, /add the MCP server/);
+  assert.match(at('POST initialize: HTTP 403 (text/plain) 403: Forbidden', 'blocked').title, /IP ban/);
+  assert.equal(at('POST initialize: HTTP 404 (text/html) <!DOCTYPE html>').product, undefined);
+  assert.equal(at('POST initialize: HTTP 400 (text/plain) 400: Bad Request', 'not-mcp', 'https://ha.example.com/mcp').product, undefined);
+});
+
+test('Home Assistant without a public address: the proxy lines are left out where the proxy sends them', () => {
+  const f = { step: 'auth.server' as const, cause: 'issuer-mismatch' as const, summary: 'Issuer mismatch.', evidence: ['{"service_documentation":"https://contributors.home-assistant.io/core/internals/auth-api/"}'] };
+  const at = (headers: Record<string, string>) => selfHosted('https://ha.example.com/api/mcp', f, headers);
+  assert.match(at({ server: 'nginx' }).code!, /X-Forwarded-Proto \$scheme/);
+  assert.equal(at({ via: '1.1 Caddy' }).code, undefined);
+  assert.match(at({}).steps[0], /https:\/\/ha\.example\.com/);
+});
+
+test('any other server that names a private address is told so', () => {
+  const summary = 'The 401 points resource_metadata at http://localhost:3000/.well-known/oauth-protected-resource, which cannot be reached (ECONNREFUSED).';
+  const f = { step: 'auth.resource' as const, cause: 'resource-metadata' as const, summary };
+  const r = selfHosted('https://mcp.example.com/mcp', f);
+  assert.equal(r.product, undefined);
+  assert.match(r.title, /public address/);
+  assert.equal(r.code, 'https://mcp.example.com');
+  assert.doesNotMatch(selfHosted('http://localhost:4000/mcp', f).title, /public address/, 'local on purpose');
 });
 
 test("other hosts never get Anthropic's addresses", () => {
