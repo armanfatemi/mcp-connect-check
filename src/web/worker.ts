@@ -2,7 +2,7 @@
 // page can end the check at its time limit and keep serving others.
 import { parentPort, workerData } from 'node:worker_threads';
 import type { CloudOptions } from '../check/cloud.ts';
-import { isPublicAddress, refusalFor, type Guard } from '../check/guard.ts';
+import { isPublicAddress, publicNames, refusalFor, refuseUrl, type Guard } from '../check/guard.ts';
 import { guardRequests } from '../check/http.ts';
 import { runCheck } from '../check/run.ts';
 import { HOSTS, type HostId } from '../hosts.ts';
@@ -13,8 +13,16 @@ export interface Job {
   host: HostId;
   cloud?: CloudOptions;
   allowLocal: boolean;
-  ports?: number[];
+  /** Set on a page that strangers use. */
+  forStrangers?: { ports: number[]; dns?: Parameters<typeof publicNames>[0] };
   timeoutMs: number;
+}
+
+/** Asks the page whether one more connection to this destination is fine. It answers, or ends the check. */
+export interface Connect {
+  type: 'connect';
+  host: string;
+  addresses: string[];
 }
 
 /** Cut every string short: a server can put megabytes into a field that ends up in a finding. */
@@ -26,11 +34,23 @@ function clip<T>(v: T): T {
 }
 
 const job = workerData as Job;
-const post = (m: Message) => parentPort!.postMessage(m);
-const guard: Guard = { allow: job.allowLocal ? () => true : isPublicAddress, ports: job.ports };
+const post = (m: Message | Connect) => parentPort!.postMessage(m);
+const strangers = job.forStrangers;
+const guard: Guard = { allow: job.allowLocal ? () => true : isPublicAddress, ports: strangers?.ports };
+if (strangers) {
+  guard.resolve = publicNames(strangers.dns);
+  const waiting: (() => void)[] = []; // answered in the order asked
+  parentPort!.on('message', () => waiting.shift()!());
+  guard.admit = (host, addresses) =>
+    new Promise((r) => {
+      waiting.push(r);
+      post({ type: 'connect', host, addresses });
+    });
+}
 guardRequests(guard);
 
-const refused = await refusalFor(job.url, guard);
+// For strangers a private name must look like one that does not exist, so the check itself reports both.
+const refused = strangers ? refuseUrl(job.url, guard) : await refusalFor(job.url, guard);
 if (refused) {
   const name = HOSTS[job.host].short;
   post({
@@ -38,7 +58,7 @@ if (refused) {
     title: refused.code === 'PORT_REFUSED' ? 'This page does not check that port' : 'This address is not on the public internet',
     text:
       refused.code === 'PORT_REFUSED'
-        ? `It checks only ports ${job.ports!.join(', ')}. To check another one, run this in a terminal on a computer with Node.js 22.18 or later:`
+        ? `It checks only ports ${strangers!.ports.join(', ')}. To check another one, run this in a terminal on a computer with Node.js 22.18 or later:`
         : `This page connects only to public addresses.${HOSTS[job.host].hosted ? ` So does ${name}, so it cannot connect until the server has a public one.` : ''} To check a server on your own computer or network, run this in a terminal there, with Node.js 22.18 or later:`,
     command: command(job.url, job.host, refused.code === 'PORT_REFUSED' ? '' : ' --allow-local'),
   });

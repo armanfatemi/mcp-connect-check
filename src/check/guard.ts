@@ -26,27 +26,96 @@ const global6 = list('2000::/3', 'ipv6');
 // Forms that carry an ordinary IPv4 address in their last 32 bits: IPv4-mapped, and NAT64 on IPv6-only networks.
 const wrapped4 = list('::ffff:0:0/96 64:ff9b::/96', 'ipv6');
 
+/** The eight groups of an IPv6 address, without leading zeros. */
+function groups6(ip: string): string[] {
+  const [head, tail] = new URL(`http://[${ip}]/`).hostname.slice(1, -1).split('::');
+  const left = head ? head.split(':') : [];
+  const right = tail ? tail.split(':') : [];
+  return [...left, ...Array<string>(8 - left.length - right.length).fill('0'), ...right];
+}
+
 /** The IPv4 address in the last 32 bits of an IPv6 address. */
 function lastV4(ip: string): string {
-  const groups = new URL(`http://[${ip}]/`).hostname.slice(1, -1).split(':');
-  const [hi, lo] = groups.slice(-2).map((g) => parseInt(g || '0', 16));
+  const [hi, lo] = groups6(ip).slice(-2).map((g) => parseInt(g, 16));
   return [hi >> 8, hi & 255, lo >> 8, lo & 255].join('.');
 }
 
-/** True for an address on the public internet that is not one of this machine's own. */
+/** What a limit counts an address as: IPv4 as it is, IPv6 by its first 64 bits (or 48), since one customer has at least that many. */
+export function networkOf(ip: string, bits: 64 | 48 = 64): string {
+  if (!net.isIPv6(ip) || ip.includes('%')) return ip;
+  if (wrapped4.check(ip, 'ipv6')) return lastV4(ip);
+  return `${groups6(ip).slice(0, bits / 16).join(':')}::/${bits}`;
+}
+
+/**
+ * This machine's own addresses, and the others in the same subnet: those may
+ * trust it more than they trust the internet, even with public addresses.
+ */
+function inOwnNetwork(ip: string): boolean {
+  const family = net.isIPv6(ip) ? 'ipv6' : 'ipv4';
+  return Object.values(os.networkInterfaces()).some((all) =>
+    all?.some((a) => {
+      if (a.address === ip) return true;
+      const prefix = Number(a.cidr?.split('/')[1]);
+      // A /0 (some tunnels) says nothing about neighbours, and would refuse the whole internet.
+      if (!prefix || a.family.toLowerCase() !== family) return false;
+      const own = new net.BlockList();
+      own.addSubnet(a.address, prefix, family);
+      return own.check(ip, family);
+    }),
+  );
+}
+
+/** True for an address on the public internet that is not in this machine's own network. */
 export function isPublicAddress(ip: string): boolean {
-  if (Object.values(os.networkInterfaces()).some((all) => all?.some((a) => a.address === ip))) return false;
+  if (net.isIP(ip) && !ip.includes('%') && inOwnNetwork(ip)) return false;
   if (net.isIPv4(ip)) return !reserved4.check(ip, 'ipv4');
   if (!net.isIPv6(ip) || ip.includes('%')) return false;
   if (wrapped4.check(ip, 'ipv6')) return isPublicAddress(lastV4(ip));
   return global6.check(ip, 'ipv6') && !reserved6.check(ip, 'ipv6');
 }
 
+export type Resolve = (hostname: string) => Promise<dns.LookupAddress[]>;
+
+/** The system's resolver: it knows the hosts file and a VPN's names. It runs on 4 threads that the whole process shares. */
+export const systemNames: Resolve = (hostname) => dns.promises.lookup(hostname, { all: true });
+
+/**
+ * Names for a page that strangers use. It asks DNS directly, without those
+ * threads, so names with a slow DNS server cannot hold up other checks.
+ *
+ * Every failure looks the same and takes the same time. Otherwise a stranger
+ * could learn which names exist in the internal DNS of the page's network.
+ */
+export function publicNames(o: { servers?: string[]; ms?: number } = {}): Resolve {
+  return async (hostname) => {
+    const resolver = new dns.promises.Resolver({ timeout: 1000, tries: 2 });
+    if (o.servers) resolver.setServers(o.servers);
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<void>((r) => (timer = setTimeout(() => (resolver.cancel(), r()), o.ms ?? 3000)));
+    const ask = (family: 4 | 6) =>
+      (family === 4 ? resolver.resolve4(hostname) : resolver.resolve6(hostname)).then(
+        (all) => all.map((address) => ({ address, family })),
+        () => [],
+      );
+    const found = (await Promise.all([ask(4), ask(6)])).flat();
+    if (found.length && found.every((a) => isPublicAddress(a.address))) {
+      clearTimeout(timer);
+      return found.slice(0, 8); // a connection tries them all, so a long list would reach many machines
+    }
+    await deadline;
+    throw Object.assign(new Error('no public address was found for this name, so nothing was sent to it'), { code: NO_PUBLIC_ADDRESS });
+  };
+}
+export const NO_PUBLIC_ADDRESS = 'NO_PUBLIC_ADDRESS';
+
 export interface Guard {
   allow(address: string, port: number): boolean;
   /** The only ports to connect to. Leave out for any. */
   ports?: number[];
-  resolve?: typeof dns.lookup;
+  resolve?: Resolve;
+  /** Called before each connection, once its addresses are allowed. The connection waits for it. */
+  admit?(host: string, addresses: string[]): Promise<void>;
 }
 
 export interface Refusal {
@@ -54,7 +123,7 @@ export interface Refusal {
   message: string;
 }
 
-const NOT_PUBLIC: Refusal = { code: 'NOT_PUBLIC', message: 'the address is not on the public internet, so nothing was sent to it' };
+const NOT_PUBLIC: Refusal = { code: 'NOT_PUBLIC', message: 'the address is not on the public internet, or is in the same network as this page, so nothing was sent to it' };
 const portOf = (u: URL) => Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
 
 /** What can be refused from the URL alone. An IP address in it must be checked here: Node never looks one up. */
@@ -62,28 +131,38 @@ export function refuseUrl(url: string, g: Guard): Refusal | undefined {
   if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) return { code: 'NOT_HTTP', message: 'not an http or https address, so nothing was sent to it' };
   const u = new URL(url);
   if (g.ports && !g.ports.includes(portOf(u))) return { code: 'PORT_REFUSED', message: `only ports ${g.ports.join(', ')} are checked, so nothing was sent to it` };
-  const host = u.hostname.replace(/^\[|\]$/g, '');
-  if (net.isIP(host) && !g.allow(host, portOf(u))) return NOT_PUBLIC;
+  const ip = literalIp(url);
+  if (ip && !g.allow(ip, portOf(u))) return NOT_PUBLIC;
   return undefined;
+}
+
+/** The IP address written in a URL, if it has one in place of a name. */
+export function literalIp(url: string): string | undefined {
+  const host = new URL(url).hostname.replace(/^\[|\]$/g, '');
+  return net.isIP(host) ? host : undefined;
 }
 
 /** A DNS lookup for one connection. The socket connects to the addresses checked here, so a second answer cannot differ. */
 export function guardedLookup(url: string, g: Guard): LookupFunction {
   const port = portOf(new URL(url));
   return (hostname, options, callback) => {
-    (g.resolve ?? dns.lookup)(hostname, { ...options, all: true }, (err, found) => {
-      if (err) return callback(err, '', 0);
-      if (!found.length || !found.every((a) => g.allow(a.address, port))) return callback(Object.assign(new Error(NOT_PUBLIC.message), { code: NOT_PUBLIC.code }), '', 0);
-      if (options.all) callback(null, found);
-      else callback(null, found[0].address, found[0].family);
-    });
+    const checked = async () => {
+      const found = await (g.resolve ?? systemNames)(hostname);
+      if (!found.length || !found.every((a) => g.allow(a.address, port))) throw Object.assign(new Error(NOT_PUBLIC.message), { code: NOT_PUBLIC.code });
+      await g.admit?.(hostname, found.map((a) => a.address));
+      return found;
+    };
+    checked().then(
+      (found) => (options.all ? callback(null, found) : callback(null, found[0].address, found[0].family)),
+      (err) => callback(err, '', 0),
+    );
   };
 }
 
 /** Would a request to this URL be refused right now? For a clear message up front; every request is still checked. */
 export async function refusalFor(url: string, g: Guard): Promise<Refusal | undefined> {
   const refused = refuseUrl(url, g);
+  if (refused || literalIp(url)) return refused;
   const { hostname } = new URL(url);
-  if (refused || net.isIP(hostname) || hostname.startsWith('[')) return refused;
   return new Promise((resolve) => guardedLookup(url, g)(hostname, { all: true }, (e) => resolve(e?.code === NOT_PUBLIC.code ? NOT_PUBLIC : undefined)));
 }

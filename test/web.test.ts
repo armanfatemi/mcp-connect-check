@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { startProbe, type Fault, type ProbeOptions } from '../src/probe/server.ts';
 import { parseAddress, startWeb, type WebOptions } from '../src/web/server.ts';
 import { command, type Message } from '../src/web/view.ts';
+import { fakeDnsServer } from './dns.ts';
 
 type Web = Awaited<ReturnType<typeof startWeb>>;
 const open: { close(): unknown }[] = [];
@@ -105,6 +106,76 @@ test('a page for the public uses the web ports only', async () => {
   assert.equal((await send(base, { body: '{}' })).status, 403, 'its own local origin is not the public one');
 });
 
+const PUBLIC = 'https://check.example';
+/** A page for strangers. It never reaches the internet: tests give it no name with a public address. */
+const publicWeb = (o: Partial<WebOptions> = {}) => web({ allowLocal: false, publicUrl: PUBLIC, clientHeader: 'x-client', ...o });
+const checkPublic = (w: Web, body: object, ip = '8.8.8.8') => check({ ...w, url: `http://127.0.0.1:${w.port}/` }, body, { origin: PUBLIC, 'x-client': ip });
+/** A stand-in for the script of one check. */
+const script = (body: string) => new URL(`data:text/javascript,${encodeURIComponent(`import { parentPort, workerData } from 'node:worker_threads';\n${body}`)}`);
+
+test('a public page does not tell a private name from one that does not exist, or a slow one', async () => {
+  const dns = await fakeDnsServer({ 'db.internal': ['10.0.0.5'], 'slow.example': null });
+  open.push(dns);
+  const w = await publicWeb({ dns: { servers: [dns.server], ms: 400 }, limits: { concurrentPerClient: 3 } });
+  const names = ['db.internal', 'nothing.internal', 'slow.example'];
+  const answers = await Promise.all(
+    names.map(async (name) => {
+      const t0 = performance.now();
+      const { text, last } = await checkPublic(w, { url: `https://${name}/mcp` });
+      assert.ok(performance.now() - t0 >= 390, name);
+      assert.ok(last?.type === 'done' && last.result.problem, text);
+      return text.replaceAll(name, 'NAME');
+    }),
+  );
+  assert.equal(new Set(answers).size, 1, answers.join('\n'));
+  assert.doesNotMatch(answers[0], /10\.0\.0/);
+  // Asked directly, not through the system's resolver, whose few threads all checks share.
+  for (const name of names) assert.ok(dns.asked.includes(name), name);
+});
+
+test('a public page limits what it sends to one destination, over all visitors', async () => {
+  // Connects once to the address in the query, then finishes.
+  const worker = script(`const u = new URL(workerData.url);
+    parentPort.on('message', () => parentPort.postMessage({ type: 'done', result: {} }));
+    parentPort.postMessage({ type: 'connect', host: u.hostname, addresses: u.searchParams.get('a').split(',') });`);
+  const w = await publicWeb({ worker, limits: { toHost: 2, toAddress: 4 } });
+  let visitor = 0;
+  const to = async (host: string, addresses: string) => (await checkPublic(w, { url: `https://${host}/?a=${addresses}` }, `8.8.8.${++visitor}`)).last;
+  for (let i = 0; i < 2; i++) assert.equal((await to('a.example', '1.1.1.1'))?.type, 'done');
+  const stopped = await to('a.example', '1.1.1.2');
+  assert.ok(stopped?.type === 'error' && /too often/.test(stopped.title), JSON.stringify(stopped));
+  assert.equal((await to('a.example.', '1.1.1.2'))?.type, 'error', 'a dot at the end is the same name');
+  // Other names for the same address, as a wildcard record gives.
+  assert.equal((await to('b.example', '1.1.1.1'))?.type, 'done');
+  assert.equal((await to('c.example', '::ffff:1.1.1.1'))?.type, 'done');
+  assert.equal((await to('d.example', '9.9.9.9,1.1.1.1'))?.type, 'error');
+  assert.equal((await to('e.example', '9.9.9.9'))?.type, 'done');
+  for (let i = 0; i < 4; i++) assert.equal((await to(`v6-${i}.example`, `2606:4700::${i}`))?.type, 'done');
+  assert.equal((await to('v6.example', '2606:4700::ffff'))?.type, 'error', 'one IPv6 /64 is one destination');
+});
+
+test('the real check asks before it connects', async () => {
+  const dns = await fakeDnsServer({ 'mcp.example': ['192.0.1.1'] });
+  open.push(dns);
+  // With no requests left, the check ends before the first one.
+  const w = await publicWeb({ dns: { servers: [dns.server], ms: 1000 }, limits: { toHost: 0 } });
+  const { last } = await checkPublic(w, { url: 'https://mcp.example/mcp' });
+  assert.ok(last?.type === 'error' && /too often/.test(last.title), JSON.stringify(last));
+});
+
+test('a public page has its own limit for the cloud test, and still does the rest', async () => {
+  const worker = script(`parentPort.postMessage({ type: 'done', result: workerData.cloud ?? null });`);
+  const ask = async (w: Web, ip: string, fromCloud = true) => {
+    const { last } = await checkPublic(w, { url: 'https://a.example/', fromCloud }, ip);
+    return (last as unknown as { result: { skip?: string } | null }).result;
+  };
+  const w = await publicWeb({ worker, limits: { cloudPerHour: 3, cloudPerHourPerClient: 2 } });
+  assert.equal(await ask(w, '8.8.8.8', false), null);
+  const got = [];
+  for (const ip of ['8.8.8.8', '8.8.8.8', '8.8.8.8', '1.1.1.1', '9.9.9.9']) got.push(!(await ask(w, ip))!.skip);
+  assert.deepEqual(got, [true, true, false, true, false]);
+});
+
 test('only the page itself can start a check', async () => {
   const w = await web();
   const { host, port } = new URL(w.url);
@@ -136,7 +207,17 @@ test('limits: body size, checks per visitor, checks at once', async () => {
   assert.deepEqual([await from('8.8.8.8'), await from('1.1.1.1, 8.8.8.8'), await from('8.8.8.8')], [400, 400, 429]);
   assert.deepEqual([await from('2606:4700:1:2::1'), await from('2606:4700:1:2:ffff::9'), await from('2606:4700:1:2::3'), await from('2606:4700:1:3::1')], [400, 400, 429, 400]);
 
+  // One customer with a /48 has 65,536 of these.
+  const wide = await web({ limits: { perWindow: 2, perWindowWide: 3 }, clientHeader: 'X-Client' });
+  const many = [];
+  for (const ip of ['2606:4700:1:1::1', '2606:4700:1:2::1', '2606:4700:1:3::1', '2606:4700:1:4::1', '2606:4700:2:1::1', '8.8.8.8']) many.push((await check(wide, { url: '' }, { 'x-client': ip })).status);
+  assert.deepEqual(many, [400, 400, 400, 429, 400, 400]);
+
   const slow = await server(() => {});
+  const busy = await web({ limits: { concurrentPerWide: 1, checkMs: 400 }, clientHeader: 'X-Client' });
+  const both = await Promise.all(['2606:4700:1:1::1', '2606:4700:1:2::1'].map((ip) => check(busy, { url: slow.url }, { 'x-client': ip })));
+  assert.deepEqual(both.map((r) => r.status).sort(), [200, 503]);
+
   const one = await web({ limits: { concurrentPerClient: 1, checkMs: 400 } });
   const [a, b] = await Promise.all([check(one, { url: slow.url }), check(one, { url: slow.url })]);
   assert.deepEqual([a.status, b.status].sort(), [200, 503]);
