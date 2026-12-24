@@ -92,10 +92,10 @@ summary { padding: .45rem 0; cursor: pointer; }
 .steps li::before { content: ""; position: absolute; left: .5rem; top: .85rem; bottom: -.85rem; border-left: 4px solid var(--wire); }
 .steps li:last-child::before { display: none; }
 .steps li::after { content: ""; position: absolute; left: 0; top: .2rem; width: 1.25rem; height: 1.25rem; border: 4px solid var(--wire); border-radius: 50%; background: var(--wire); }
-.steps .warn::after { border-color: var(--care); background: var(--ground); }
+.steps .warn::after, .steps .need::after { border-color: var(--care); background: var(--ground); }
 .steps .skip::after, .steps .stop::after { background: var(--ground); }
 .steps .fail::after { border: 0; border-radius: 0; background: linear-gradient(45deg, transparent 41%, var(--cut) 41% 59%, transparent 59%), linear-gradient(-45deg, transparent 41%, var(--cut) 41% 59%, transparent 59%); }
-.steps .fail::before, .steps .stop::before, .steps .todo::before { border-left: 3px dotted var(--rule); }
+.steps .fail::before, .steps .stop::before, .steps .need::before, .steps .todo::before { border-left: 3px dotted var(--rule); }
 .steps .todo::after { border: 3px solid var(--rule); background: var(--ground); }
 .steps .now::after { border-color: var(--wire); animation: beat 1s ease-in-out infinite alternate; }
 @keyframes beat { to { transform: scale(.6); } }
@@ -104,7 +104,7 @@ summary { padding: .45rem 0; cursor: pointer; }
 .name { font-weight: 600; }
 .mark { margin-left: .6rem; color: var(--dim); }
 .fail .mark { color: var(--cut); font-weight: 600; }
-.warn .mark { color: var(--care); font-weight: 600; }
+.warn .mark, .need .mark { color: var(--care); font-weight: 600; }
 .steps summary { display: inline-block; padding: 0; list-style: none; }
 .steps summary::-webkit-details-marker { display: none; }
 .steps summary::after { content: ""; display: inline-block; width: .5rem; height: .5rem; margin-left: .7rem; border: solid var(--dim); border-width: 0 2px 2px 0; transform: translateY(-.2rem) rotate(45deg); }

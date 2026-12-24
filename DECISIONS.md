@@ -395,3 +395,34 @@ step-by-step questions, so these were made without asking.
       Claude), Microsoft's releasecommunications server is the one in #116260
       (now fails for Claude Code, warns for Claude), and docsmcp.googleapis.com
       is described above (now a warning for Claude Code).
+33. **Clients registered by hand (2026-12-24).** In a study of 76 issues with a
+    confirmed cause, 17 were tokens the server then refused and 6 were wrong
+    settings of a hand-registered client. The check could test neither.
+    - **"Needs a client ID" is a result of its own**, not a failure: status
+      `need`, verdict `needs-client-id`. It covers no registration at all and a
+      registration endpoint that answers 401 to everyone (Salesforce). It stays
+      a failure when the host has no field for a client ID (all six have one
+      today), and when client ID metadata documents are advertised but unusable.
+    - **The exit code stays 1.** Scripts and the action ask "can the host
+      connect as things are", and it cannot. A new code would have broken those
+      that test for 1. `--client-id` is the way to 0.
+    - The secret comes from `MCP_CLIENT_SECRET`, the name Claude Code and
+      Codex use in their documentation. It is taken out of the environment at
+      the start, so child processes do not get it, and out of every finding.
+    - With `--login` the callback is the host's own. Pasting its address is
+      safe: the code needs the PKCE verifier, which stays in this process. No
+      second client is registered, as that would test the wrong one.
+    - Tokens of a typed client are not revoked: some servers end the whole
+      grant, and with it the connection a host already has.
+    - How a host sends the secret is documented by none of them. VS Code and
+      Codex were read in their source; the others are marked as inferred.
+      The table is in `docs/reference.md`.
+    - AADSTS codes are explained only where Microsoft's list, Claude's
+      troubleshooting page or a confirmed thread does. Others are shown as sent.
+    - Salesforce's documentation answers 403 to programs. Its recipe comes from
+      search excerpts of it and from claude-ai-mcp#1093, #626 and #1070 (the
+      last one is open: "Require secret"). No recipe here was run against the
+      real provider, because that needs an account.
+    - Left out: Claude registers with `client_secret_post` when it is listed
+      (claude-ai-mcp#1043). The check still registers as a public client, so it
+      misses a server that lists this method and then refuses it.

@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { Report } from '../check/run.ts';
 
 export type Edge = 'cloudflare' | 'aws' | 'vercel' | 'nginx';
-export type Idp = 'auth0' | 'keycloak' | 'entra' | 'workos' | 'clerk';
+export type Idp = 'auth0' | 'keycloak' | 'entra' | 'workos' | 'clerk' | 'salesforce' | 'google' | 'github';
 export type ProjectKind = 'ts-v2' | 'ts-v1' | 'python-v2' | 'python-v1' | 'fastmcp';
 
 export interface Project {
@@ -37,6 +37,9 @@ export function detectIdp(issuer: string | undefined): Idp | undefined {
   if (hostname === 'login.microsoftonline.com') return 'entra';
   if (hostname.endsWith('.authkit.app')) return 'workos';
   if (hostname.endsWith('.clerk.accounts.dev')) return 'clerk';
+  if (hostname.endsWith('.salesforce.com')) return 'salesforce';
+  if (hostname === 'accounts.google.com') return 'google';
+  if (hostname === 'github.com') return 'github';
   if (/\/realms\/[^/]+/.test(pathname)) return 'keycloak';
   return undefined;
 }

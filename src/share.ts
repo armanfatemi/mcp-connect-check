@@ -3,12 +3,15 @@
 import type { Finding, Report } from './check/run.ts';
 import { HOSTS } from './hosts.ts';
 
-export type Side = 'server' | 'network' | 'host' | 'unknown';
+export type Side = 'server' | 'network' | 'host' | 'setup' | 'unknown';
 
 export function likelySide(r: Report): { side: Side; label: string; text: string } {
   const name = HOSTS[r.host].short;
   if (r.verdict === 'stopped') {
     return { side: 'unknown', label: 'Not known yet', text: 'No failure was found, but the run stopped before the end, so the later steps are untested.' };
+  }
+  if (r.verdict === 'needs-client-id') {
+    return { side: 'setup', label: 'The client ID', text: `Nothing is broken up to this point. ${name} cannot register itself with this server, so someone has to create a client and enter its ID in ${name}.` };
   }
   if (r.verdict === 'pass') {
     return {
@@ -18,7 +21,7 @@ export function likelySide(r: Report): { side: Side; label: string; text: string
     };
   }
   const failing = r.findings.at(-1)!;
-  const edge = ['reach', 'network', 'firewall'].includes(r.failedStep ?? '') || failing.cause === 'bot-challenge' || (r.failedStep === 'initialize' && !!failing.sources?.length);
+  const edge = ['reach', 'network', 'firewall'].includes(r.failedStep ?? '') || failing.cause === 'bot-challenge' || failing.cause === 'blocked-after-sign-in';
   return edge
     ? { side: 'network', label: 'Your network', text: 'Requests are stopped or changed before they reach your MCP server: look at DNS, TLS, redirects, firewall and CDN settings.' }
     : { side: 'server', label: 'Your server', text: 'The MCP server or its sign-in server gave an answer the host cannot work with.' };
@@ -57,8 +60,8 @@ export function redactText(text: string): string {
     });
 }
 
-const MARK: Record<Finding['status'], string> = { pass: 'ok', fail: 'FAIL', warn: 'warning', skip: 'skipped', stop: 'stopped' };
-const needsDetail = (f: Finding) => f.status === 'fail' || f.status === 'warn' || f.status === 'stop';
+const MARK: Record<Finding['status'], string> = { pass: 'ok', fail: 'FAIL', warn: 'warning', skip: 'skipped', stop: 'stopped', need: 'client ID needed' };
+const needsDetail = (f: Finding) => f.status === 'fail' || f.status === 'warn' || f.status === 'stop' || f.status === 'need';
 // Server text must not become a link, an image or a mention where the report is pasted.
 const cell = (s: string) => redactText(s).replace(/\s+/g, ' ').replace(/([\\|<>`[\]!])/g, '\\$1').replace(/@(?=\w)/g, '@\u200b');
 
@@ -135,7 +138,7 @@ h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 2.5rem; }
 .where { border: 1px solid var(--line); border-radius: 6px; padding: .75rem 1rem; }
 ol { list-style: none; padding: 0; } ol > li { display: grid; grid-template-columns: 5rem 1fr; gap: .5rem; padding: .75rem 0; border-top: 1px solid var(--line); }
 li p { margin: .25rem 0; } li ul { padding-left: 1.2rem; overflow-wrap: anywhere; font-size: .875rem; }
-.mark { font-weight: 600; color: var(--dim); } .pass > .mark { color: var(--ok); } .fail > .mark { color: var(--bad); } .warn > .mark, .stop > .mark { color: var(--warn); }
+.mark { font-weight: 600; color: var(--dim); } .pass > .mark { color: var(--ok); } .fail > .mark { color: var(--bad); } .warn > .mark, .stop > .mark, .need > .mark { color: var(--warn); }
 .skip { color: var(--dim); } pre { white-space: pre-wrap; } summary { cursor: pointer; color: var(--dim); } a { color: inherit; } footer { margin-top: 2rem; color: var(--dim); font-size: .875rem; }
 </style>
 </head>
