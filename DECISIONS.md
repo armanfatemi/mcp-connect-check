@@ -31,6 +31,8 @@ step-by-step questions, so these were made without asking.
    `initialize` with `2025-11-25` (claude-ai-mcp#1214). Check mode speaks
    legacy by default, as the hosts do, and reports a modern-only server as
    a failure for legacy hosts.
+   *Partly superseded by 27: Codex sends `2025-06-18`, and Claude Code asks
+   for 2026-07-28 first from v2.1.323.*
 7. **Technology.** TypeScript on Node, run directly with Node's type
    stripping during development, compiled with `tsc` for the package. No
    runtime dependencies in check mode. Tests with `node:test`.
@@ -215,7 +217,7 @@ step-by-step questions, so these were made without asking.
       closed to the internet can still answer the machine itself.
     - One worker thread per check. A server can send text that keeps a regular
       expression busy for minutes; a worker can be ended, and the page keeps
-      answering. A test does this with a million slashes.
+      answering. A test does this with a worker that never returns.
     - Discovery only (`noRegister`). A page for strangers should not create
       clients on sign-in servers.
     - With `--public-url` only ports 80, 443, 8080 and 8443 are checked, so the
@@ -223,3 +225,48 @@ step-by-step questions, so these were made without asking.
     - The page cannot see which SDK a server uses, so it lists the fix for each.
     - The script is a TypeScript file that `tsc` compiles with the rest, and the
       HTML and CSS are strings, so the package needs no other build step.
+28. **Host facts compared again with docs and source (2026-12-23).** The check
+    found no problem in several confirmed cases, and some host values were out
+    of date. Each point was checked against the host's docs, its source code or
+    the issue itself.
+    - **Port 443 (Claude).** Now documented ("on port 443", connectors/custom/
+      add-unlisted). A collaborator says the same about authorization servers
+      in claude-ai-mcp#1155. The rule covers the MCP URL, the metadata pointer,
+      the issuer, the token endpoint, and the registration endpoint when Claude
+      would use it. The sign-in page is opened by the browser and is left out.
+      `--allow-local` turns the rule off.
+    - **Scopes (Claude).** With none named, Claude was seen asking for the
+      whole list of the authorization server (#1399, #1084; both reporters
+      found and fixed the cause). The official Python SDK does the same, in the
+      same order, so an empty list in the resource metadata counts as named.
+      This is a warning, because many servers grant the whole list. A refusal
+      seen at the authorization endpoint is a failure.
+    - **Codex's origin rule** is copied from `issuer_binding.rs` at v0.180.0,
+      with its two providers let through by name. The list has changed before.
+    - **Callbacks.** ChatGPT and Codex add an ID to the callback and to the
+      client document's address, unless the server supports RFC 9207. Codex's ID
+      is a hash of the URL, tested with the value from its own tests. How
+      ChatGPT makes its ID is not documented, so the check uses a made-up one,
+      which chatgpt.com serves a client document for. A server that allows only
+      its own exact ChatGPT address is then refused here; the finding says so.
+    - **Timeouts.** Claude gives a refresh 30 s, so this check does too. Codex's
+      values (30 s, refresh 45 s) are from its source. Its docs and source
+      disagree on the MCP start-up timeout (10 s and 30 s), which is not used.
+    - **Client documents.** ChatGPT also accepts `private_key_jwt`, so a server
+      listing only that no longer falls back to registration. The check cannot
+      sign as ChatGPT and stops at the token step. VS Code does not look for
+      `none`, by its docs and source.
+    - **`python-httpx` also POSTs to the MCP endpoint** (#1385, and logs in
+      #1421 and #1458), so the firewall step tests that too.
+    - **Quick tunnels** (`trycloudflare.com`) are a warning for Claude. #1231
+      was fixed by moving to an own domain, and #1214 has more reports, but some
+      of its reporters are not on a tunnel and the reason is not known.
+    - **`--from-cloud` stays Claude only.** ChatGPT publishes 400 ranges. A
+      sample was mostly Microsoft, with Amazon and several carriers, so no one
+      cloud stands in for them.
+    - Not done here: a server that speaks only 2026-07-28 still fails for
+      Claude Code, although Claude Code can use it. That needs the
+      `server/discover` probe.
+    - Run read-only against 26 public vendor servers as Claude, ChatGPT and
+      Codex. Claude's results did not change. One new failure: Codex with
+      api.ahrefs.com, which codex#52997 reports for that same server.

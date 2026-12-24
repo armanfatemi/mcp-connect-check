@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 
 export type Fault =
   | 'blockHostUserAgent' // edge/WAF returns 403 to User-Agent: Claude-User (claude-ai-mcp#1320)
+  | 'relativeEndpoints' // AS metadata lists "/authorize" instead of a whole address
   | 'issuerMismatch' // AS metadata issuer differs from authorization_servers entry (codex#38944)
   | 'noRefreshToken' // token response has no refresh_token (claude-code#65036)
   | 'refreshNeedsSecret' // refresh grant demands a client secret from a public client (claude-code#65036 comments)
@@ -45,6 +46,13 @@ export type Fault =
   | 'botChallenge' // LiteSpeed answers every request with a CAPTCHA page and HTTP 200 (claude-ai-mcp#1442)
   | 'botChallengeMetadata' // Cloudflare challenges the discovery documents only
   | 'blockAuthedMcp' // WAF lets sign-in through but returns 403 to MCP requests with a token (claude-ai-mcp#1420)
+  | 'blockHttpxPost' // WAF returns 403 to python-httpx on the MCP endpoint only
+  | 'scopesNotNamed' // no scope in the 401 or the PRM; the AS lists more than the MCP server needs (claude-ai-mcp#1399)
+  | 'scopesRefused' // the AS answers invalid_scope to anything but "mcp"
+  | 'noIssParam' // no authorization response issuer (RFC 9207), as with most sign-in servers
+  | 'authorizeOtherOrigin' // the sign-in page is on another origin than the issuer (codex#52997)
+  | 'cimdJwtOnly' // the token endpoint lists only private_key_jwt
+  | 'slowRefresh' // the refresh grant takes 700 ms
   | 'resourceTemplatesUnauthorized' // the same, answering 401 with a plain JSON error
   | 'resourceTemplatesMissing'; // advertises resources; resources/templates/list -> -32601
 
@@ -221,6 +229,11 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         return finish(403, undefined, 'blocked by simulated WAF (User-Agent rule)');
       }
 
+      if (faults.has('blockHttpxPost') && req.method === 'POST' && url.pathname === mcpPath && /python-httpx/i.test(String(req.headers['user-agent'] ?? ''))) {
+        res.writeHead(403, { 'content-type': 'text/html' });
+        res.end('<html><body>Access denied</body></html>');
+        return finish(403, undefined, 'blocked by simulated WAF (User-Agent rule on POST)');
+      }
       if (faults.has('botChallenge')) {
         // Cut down from the page a real LiteSpeed server sent on 2026-12-23.
         res.writeHead(200, { 'content-type': 'text/html', server: 'LiteSpeed' });
@@ -262,7 +275,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         return json(200, {
           resource: resourceUrl(),
           authorization_servers: [faults.has('issuerTrailingSlash') ? `${base}/` : base],
-          scopes_supported: ['mcp'],
+          ...(faults.has('scopesNotNamed') ? {} : { scopes_supported: ['mcp'] }),
           bearer_methods_supported: ['header'],
         });
       }
@@ -274,17 +287,17 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       ) {
         const meta: Record<string, unknown> = {
           issuer: issuer(),
-          authorization_endpoint: `${base}/authorize`,
+          authorization_endpoint: faults.has('relativeEndpoints') ? '/authorize' : `${faults.has('authorizeOtherOrigin') ? base.replace('127.0.0.1', 'localhost') : base}/authorize`,
           token_endpoint: `${base}/token`,
           revocation_endpoint: `${base}/revoke`,
           response_types_supported: ['code'],
           grant_types_supported: faults.has('noRefreshToken')
             ? ['authorization_code']
             : ['authorization_code', 'refresh_token'],
-          token_endpoint_auth_methods_supported: ['none', 'client_secret_post'],
-          scopes_supported: ['mcp'],
-          authorization_response_iss_parameter_supported: true,
+          token_endpoint_auth_methods_supported: faults.has('cimdJwtOnly') ? ['private_key_jwt'] : ['none', 'client_secret_post'],
+          scopes_supported: faults.has('scopesNotNamed') ? ['mcp', 'email', 'phone'] : ['mcp'],
         };
+        if (!faults.has('noIssParam')) meta.authorization_response_iss_parameter_supported = true;
         if (!faults.has('noPkceAdvertised')) meta.code_challenge_methods_supported = ['S256'];
         if (!faults.has('noRegistration')) {
           meta.registration_endpoint = `${base}/register`;
@@ -345,13 +358,15 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         if (p.response_type !== 'code' || p.code_challenge_method !== 'S256' || !p.code_challenge) {
           back.searchParams.set('error', 'invalid_request');
           back.searchParams.set('error_description', 'response_type=code and S256 PKCE are required');
+        } else if (faults.has('scopesRefused') && p.scope && p.scope !== 'mcp') {
+          back.searchParams.set('error', 'invalid_scope');
         } else {
           const code = rand();
           codes.set(code, { client_id: p.client_id, redirect_uri: p.redirect_uri, challenge: p.code_challenge, resource: p.resource });
           back.searchParams.set('code', code);
         }
         if (p.state) back.searchParams.set('state', p.state);
-        back.searchParams.set('iss', issuer());
+        if (!faults.has('noIssParam')) back.searchParams.set('iss', issuer());
         res.writeHead(302, { location: back.toString() });
         res.end();
         return finish(302, { location: back.toString().replace(/code=[^&]+/, 'code=<redacted>') }, 'auto-consent');
@@ -390,6 +405,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
             return json(401, { error: 'invalid_client', error_description: 'client authentication required for refresh_token grant' });
           }
           refreshTokens.delete(form.refresh_token);
+          if (faults.has('slowRefresh')) await new Promise((r) => setTimeout(r, 700));
           return json(200, issue(cid), { 'cache-control': 'no-store' });
         }
         return json(400, { error: 'unsupported_grant_type' });
@@ -452,7 +468,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           if (!m || !accessTokens.has(m[1])) {
             const params = faults.has('noResourceMetadataParam') || faults.has('metadataAtOriginOnly')
               ? 'Bearer realm="mcp"'
-              : `Bearer resource_metadata="${prmUrl()}", scope="mcp"`;
+              : `Bearer resource_metadata="${prmUrl()}"${faults.has('scopesNotNamed') ? '' : ', scope="mcp"'}`;
             const err = m ? ', error="invalid_token"' : '';
             return json(401, { error: m ? 'invalid_token' : 'unauthorized' }, { 'www-authenticate': params + err });
           }

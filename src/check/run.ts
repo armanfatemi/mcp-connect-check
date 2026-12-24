@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
 import net from 'node:net';
-import { ANTHROPIC_EGRESS, HOSTS, concreteRedirect, loopbackVariants, type HostId, type HostProfile } from '../hosts.ts';
+import { ANTHROPIC_EGRESS, HOSTS, callbackFor, codexAcceptsEndpoints, loopbackVariants, type Callback, type HostId, type HostProfile } from '../hosts.ts';
 import {
   BROWSER_UA,
   MCP_POST_HEADERS,
@@ -45,6 +45,8 @@ export const STEP_IDS = [
 /** What went wrong, for choosing a fix recipe (src/fix/recipes.ts). */
 export const CAUSES = [
   'https',
+  'port',
+  'quick-tunnel',
   'dns',
   'tls',
   'unreachable',
@@ -64,7 +66,9 @@ export const CAUSES = [
   'resource-mismatch',
   'server-metadata',
   'issuer-mismatch',
+  'issuer-origin',
   'no-pkce',
+  'scopes',
   'no-registration',
   'registration-error',
   'redirect-refused',
@@ -90,6 +94,8 @@ export interface Finding {
   cause?: Cause;
   /** Whose bot check answered, for cause 'bot-challenge'. */
   challenge?: ChallengeVendor;
+  /** The address that has to move, for cause 'port'. */
+  address?: string;
   summary: string;
   why?: string;
   fix?: string;
@@ -110,7 +116,7 @@ export interface Report {
   findings: Finding[];
   notes: string[];
   /** What the server showed about its own setup. */
-  facts?: { headers: Record<string, string>; issuer?: string };
+  facts?: { headers: Record<string, string>; issuer?: string; redirectUri?: string };
 }
 
 export interface CheckOptions {
@@ -146,6 +152,8 @@ interface Ctx {
   asUrl?: string;
   clientId?: string;
   clientMode?: 'cimd' | 'dcr';
+  /** What the host uses with this server; `redirectUri` can differ during --login. */
+  callback?: Callback;
   redirectUri?: string;
   code?: string;
   verifier?: string;
@@ -217,11 +225,30 @@ function challenged(c: Ctx, step: StepId, what: string, r: HttpResult, vendor: C
     challenge: vendor,
     summary: `${what} is answered with ${CHALLENGE_NAME[vendor]} (HTTP ${r.status}), not by your server.`,
     why: `${c.host.short} is a program and cannot pass a bot check. The request stops there, so your app logs show nothing. A visitor who passes is often let through for a while, so your own tests can work from an address where a browser passed.`,
-    fix: `Turn the bot check off for your MCP path and /.well-known/${c.host.id === 'claude' ? `, or exempt Anthropic's ranges ${ANTHROPIC_EGRESS}` : ''}.`,
+    fix: `Turn the bot check off for your MCP path and /.well-known/${c.host.id === 'claude' ? `, or exempt Anthropic's ranges ${ANTHROPIC_EGRESS}` : c.host.egressUrl ? `, or exempt ${c.host.short}'s addresses (${c.host.egressUrl})` : ''}.`,
     hosts: ALL_HOSTS,
     sources: src('botChallenge'),
     docs: [DOCS.claudeTroubleshooting],
     evidence,
+  };
+}
+
+/** Claude's servers connect to port 443 only. The sign-in page is opened by the browser, so it may be elsewhere. */
+function wrongPort(c: Ctx, step: StepId, what: string, address: string, source: SourceKey): Finding | undefined {
+  if (c.host.id !== 'claude' || c.allowLocal || !URL.canParse(address)) return undefined;
+  const { port } = new URL(address);
+  if (!port || port === '443') return undefined;
+  return {
+    step,
+    status: 'fail',
+    cause: 'port',
+    address,
+    summary: `${what} is on port ${port}, and Claude connects to port 443 only: ${address}.`,
+    why: 'Claude never opens the connection, so your logs show nothing and Claude reports the server as unreachable. Other clients work, because they can use any port.',
+    fix: 'Serve it on port 443, for example through a reverse proxy, and take the port out of every URL in your metadata.',
+    hosts: ['claude'],
+    sources: src(source),
+    docs: [DOCS.claudeAddUnlisted],
   };
 }
 
@@ -244,6 +271,8 @@ async function stepReach(c: Ctx): Promise<Finding> {
       docs: [DOCS.claudeTroubleshooting],
     };
   }
+  const port = wrongPort(c, step, 'The MCP server', u.toString(), 'port443');
+  if (port) return port;
   const evidence: string[] = [];
   if (!net.isIP(u.hostname)) {
     let addrs: { address: string; family: number }[] = [];
@@ -388,6 +417,21 @@ async function stepReach(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
+  if (c.host.id === 'claude' && u.hostname.endsWith('.trycloudflare.com')) {
+    return {
+      step,
+      status: 'warn',
+      cause: 'quick-tunnel',
+      summary: 'Reachable, but this is a Cloudflare quick tunnel (trycloudflare.com), and Claude often fails to connect to those.',
+      why: 'In several reports Claude signs in or sends initialize, gets a good answer, and then sends nothing more. One of these servers connected at once on its own domain. The reason is not known. Cloudflare says quick tunnels are for testing only and do not support Server-Sent Events.',
+      fix: 'Use a hostname of your own, for example with a named Cloudflare Tunnel.',
+      hosts: ['claude'],
+      sources: src('quickTunnel', 'toolsListNeverSent'),
+      docs: [DOCS.quickTunnels],
+      inferred: true,
+      evidence,
+    };
+  }
   return {
     step,
     status: 'pass',
@@ -440,7 +484,7 @@ async function compareWithCloud(c: Ctx, f: Finding): Promise<Finding> {
 
 async function stepNetwork(c: Ctx): Promise<Finding> {
   if (c.host.id === 'claude') return cloudFinding(c.url, c.cloud);
-  return { step: 'network', status: 'skip', summary: `Only tested for Claude: ${c.host.hosted ? `the network ${c.host.short} connects from is not known` : `${c.host.short} connects from your own machine`}.` };
+  return { step: 'network', status: 'skip', summary: `Only tested for Claude: ${c.host.hosted ? `${c.host.short} connects from many networks (${c.host.egressUrl}), so no one cloud can stand in for it` : `${c.host.short} connects from your own machine`}.` };
 }
 
 async function stepFirewall(c: Ctx): Promise<Finding> {
@@ -455,18 +499,17 @@ async function stepFirewall(c: Ctx): Promise<Finding> {
   }
   const fwId = rpcSeq++;
   const body = initializeBody(fwId, c.host.protocolVersion, c.host.clientInfo);
-  const targets: { label: string; url: string; method: string; ua?: string }[] = [
-    { label: `POST ${c.url.pathname}`, url: c.url.toString(), method: 'POST', ua: c.host.mcpUserAgent },
+  const targets: { label: string; url: string; method: string; uas: string[] }[] = [
+    { label: `POST ${c.url.pathname}`, url: c.url.toString(), method: 'POST', uas }, // Claude opens with its sign-in user agent (claude-ai-mcp#1385)
     {
       label: 'GET /.well-known/oauth-protected-resource',
       url: new URL('/.well-known/oauth-protected-resource' + (c.url.pathname === '/' ? '' : c.url.pathname), c.url).toString(),
       method: 'GET',
-      ua: c.host.oauthUserAgent,
+      uas: c.host.oauthUserAgent ? [c.host.oauthUserAgent] : [],
     },
   ];
   const evidence: string[] = [];
   for (const t of targets) {
-    if (!t.ua) continue;
     const opts = {
       method: t.method,
       headers: t.method === 'POST' ? MCP_POST_HEADERS : { accept: 'application/json' },
@@ -475,27 +518,29 @@ async function stepFirewall(c: Ctx): Promise<Finding> {
       rpcId: t.method === 'POST' ? fwId : undefined,
     };
     const neutral = await request(t.url, { ...opts, userAgent: NEUTRAL_UA });
-    const host = await request(t.url, { ...opts, userAgent: t.ua });
     evidence.push(`${t.label} as "${NEUTRAL_UA}": ${describe(neutral)}`);
-    evidence.push(`${t.label} as "${t.ua}": ${describe(host)}`);
-    noteHeaders(c, host);
-    const vendor = botChallenge(host);
-    if (vendor) return challenged(c, step, t.label, host, vendor, evidence);
-    const differs = neutral.ok && host.ok && neutral.status !== host.status;
-    if ((looksBlocked(host) && !looksBlocked(neutral)) || (differs && host.status >= 400 && neutral.status < 500 && host.status !== 401)) {
-      return {
-        step,
-        status: 'fail',
-        cause: 'ua-blocked',
-        summary: `A firewall blocks the user agent ${c.host.short} sends ("${t.ua}"): ${t.label} returns ${host.status} to it and ${neutral.status} to a neutral one.`,
-        why: `${c.host.short} sends "${t.ua}". A bot or AI-crawler rule at your edge (AWS WAF Bot Control "CategoryAI", Cloudflare bot rules, ModSecurity) stops the request before your app sees it, so your app logs show nothing. Sign-in can succeed and the connection still fail, because OAuth and MCP requests carry different user agents.`,
-        fix: `Exempt your MCP path and /.well-known/* from the bot rule, or allow ${c.host.id === 'claude' ? `Anthropic's egress ranges ${ANTHROPIC_EGRESS}` : "the host's published egress ranges"}. Check your edge or CDN logs, not your app logs, for the 403s.`,
-        hosts: [c.host.id],
-        sources: src('wafClaudeUser', 'wafMozilla'),
-        docs: [DOCS.claudeTroubleshooting, DOCS.claudeIps],
-        inferred: true,
-        evidence,
-      };
+    for (const ua of t.uas) {
+      const host = await request(t.url, { ...opts, userAgent: ua });
+      evidence.push(`${t.label} as "${ua}": ${describe(host)}`);
+      noteHeaders(c, host);
+      const vendor = botChallenge(host);
+      if (vendor) return challenged(c, step, t.label, host, vendor, evidence);
+      const differs = neutral.ok && host.ok && neutral.status !== host.status;
+      if ((looksBlocked(host) && !looksBlocked(neutral)) || (differs && host.status >= 400 && neutral.status < 500 && host.status !== 401)) {
+        return {
+          step,
+          status: 'fail',
+          cause: 'ua-blocked',
+          summary: `A firewall blocks the user agent ${c.host.short} sends ("${ua}"): ${t.label} returns ${host.status} to it and ${neutral.status} to a neutral one.`,
+          why: `${c.host.short} sends "${ua}". A bot or AI-crawler rule at your edge (AWS WAF Bot Control "CategoryAI", Cloudflare bot rules, ModSecurity) stops the request before your app sees it, so your app logs show nothing. Sign-in can succeed and the connection still fail, because OAuth and MCP requests carry different user agents.`,
+          fix: `Exempt your MCP path and /.well-known/* from the bot rule, or allow ${c.host.id === 'claude' ? `Anthropic's egress ranges ${ANTHROPIC_EGRESS}` : "the host's published egress ranges"}. Check your edge or CDN logs, not your app logs, for the 403s.`,
+          hosts: [c.host.id],
+          sources: t.method === 'POST' && ua === c.host.oauthUserAgent ? src('mcpAsHttpx', 'wafClaudeUser') : src('wafClaudeUser', 'wafMozilla'),
+          docs: [DOCS.claudeTroubleshooting, DOCS.claudeIps],
+          inferred: true,
+          evidence,
+        };
+      }
     }
   }
   return {
@@ -730,6 +775,8 @@ async function stepResource(c: Ctx): Promise<Finding> {
   const step: StepId = 'auth.resource';
   const evidence: string[] = [];
   const pointer = c.wwwAuth?.params.resource_metadata;
+  const port = pointer && wrongPort(c, step, 'The resource metadata', pointer, 'port443SignIn');
+  if (port) return port;
   for (const u of prmCandidates(c)) {
     const { r, j, blocked } = await getJson(c, u, 'auth.resource');
     evidence.push(`GET ${u}: ${describe(r)}`);
@@ -891,6 +938,8 @@ function asMetadataUrls(issuer: string): string[] {
 async function stepServer(c: Ctx): Promise<Finding> {
   const step: StepId = 'auth.server';
   const issuer = String((c.prm!.authorization_servers as unknown[])[0]);
+  const port = wrongPort(c, step, 'The authorization server', issuer, 'port443SignIn');
+  if (port) return port;
   const evidence: string[] = [];
   for (const u of asMetadataUrls(issuer)) {
     const { r, j, blocked } = await getJson(c, u, 'auth.server');
@@ -983,25 +1032,108 @@ async function stepServer(c: Ctx): Promise<Finding> {
       return { step, status: 'fail', cause: 'server-metadata', summary: `The authorization server metadata has no ${k}.`, hosts: ALL_HOSTS, docs: [DOCS.rfc8414], evidence };
     }
   }
-  if (slashWarn ?? pkceWarn) return (slashWarn ?? pkceWarn)!;
+  for (const k of ['authorization_endpoint', 'token_endpoint', 'registration_endpoint']) {
+    const v = c.as[k];
+    if (typeof v === 'string' && !/^https?:\/\/[^/]/i.test(v)) {
+      return {
+        step,
+        status: 'fail',
+        cause: 'server-metadata',
+        summary: `The authorization server metadata gives an incomplete address for ${k}: "${v.slice(0, 200)}".`,
+        fix: `Write the whole address, starting with https://. This usually means that the server's own public address is not set in its configuration.`,
+        hosts: ALL_HOSTS,
+        docs: [DOCS.rfc8414],
+        evidence,
+      };
+    }
+  }
+  const tokenPort = wrongPort(c, step, 'The token endpoint', String(c.as.token_endpoint), 'port443SignIn');
+  if (tokenPort) return { ...tokenPort, evidence };
+  if (c.host.id === 'codex' && !codexAcceptsEndpoints(c.as)) {
+    return {
+      step,
+      status: 'fail',
+      cause: 'issuer-origin',
+      summary: `Codex refuses this authorization server: the sign-in page (${new URL(String(c.as.authorization_endpoint)).origin}) is on another origin than the issuer (${new URL(got).origin}) and the token endpoint (${new URL(String(c.as.token_endpoint)).origin}).`,
+      why: 'Codex cannot tell that such a page belongs to the issuer, so it guards against a code going to the wrong server. It stops before the browser opens with "OAuth authorization endpoint origin does not match the authorization server origin without issuer-bound callbacks".',
+      fix: 'Return the iss parameter in every authorization response (RFC 9207) and set "authorization_response_iss_parameter_supported": true in the metadata. Or serve the authorization endpoint on the same origin as the issuer or the token endpoint.',
+      hosts: ['codex'],
+      sources: src('codexOrigin', 'codexOriginWebull'),
+      docs: [DOCS.codexIssuerBinding, DOCS.rfc9207],
+      evidence,
+    };
+  }
+  // One finding per step: show the one most likely to stop a connection, and keep the others as notes.
+  const [first, ...others] = [scopesWarning(c, evidence), slashWarn, pkceWarn].filter((f) => !!f);
+  for (const f of others) c.notes.push(`${f.summary} ${f.fix}`);
+  if (first) return first;
   return { step, status: 'pass', summary: `Authorization server metadata OK (issuer ${got}, S256 PKCE).`, evidence };
+}
+
+/** With no scope named by the server, Claude asks for every scope the authorization server lists. The official Python SDK does the same. */
+function fallbackScopes(c: Ctx): string[] | undefined {
+  const all = c.as!.scopes_supported;
+  const named = c.wwwAuth?.params.scope !== undefined || Array.isArray(c.prm?.scopes_supported);
+  return c.host.id === 'claude' && !named && Array.isArray(all) ? (all as string[]) : undefined;
+}
+
+function scopesWarning(c: Ctx, evidence: string[]): Finding | undefined {
+  const all = fallbackScopes(c);
+  if (!all?.some((s) => s !== 'offline_access')) return undefined;
+  return {
+    step: 'auth.server',
+    status: 'warn',
+    cause: 'scopes',
+    summary: `Neither the 401 nor the resource metadata names scopes, so Claude asks for every scope the authorization server lists (${all.length}).`,
+    why: 'If the authorization server does not grant every one of them to Claude, it answers invalid_scope and sign-in stops before the sign-in page. If it does, this is harmless.',
+    fix: 'List the scopes your MCP server needs in "scopes_supported" in the protected resource metadata, or in scope="…" in the 401.',
+    hosts: ['claude'],
+    sources: src('allScopes', 'allScopesKeycloak'),
+    docs: [DOCS.claudeAuth],
+    inferred: true,
+    evidence: [...evidence, `scopes_supported: ${all.join(' ').slice(0, 300)}`],
+  };
+}
+
+/** The authorization server refused the scopes. */
+function scopesRefused(c: Ctx, detail: string, evidence: string[]): Finding {
+  const guessed = !!fallbackScopes(c);
+  return {
+    step: 'authorize',
+    status: 'fail',
+    cause: 'scopes',
+    summary: `The authorization server refuses the scopes ${c.host.short} asks for: ${detail}.`,
+    why: guessed
+      ? 'Neither the 401 nor the resource metadata names scopes, so Claude asks for every scope the authorization server lists. It does not grant all of them.'
+      : `${c.host.short} asks for the scopes your server names, plus offline_access when the authorization server lists it.`,
+    fix: 'List only scopes that the authorization server grants to this client, in "scopes_supported" in the protected resource metadata or in scope="…" in the 401. Or allow the missing ones for the client.',
+    hosts: [c.host.id],
+    sources: guessed ? src('allScopes', 'allScopesKeycloak') : undefined,
+    docs: [DOCS.claudeAuth],
+    inferred: guessed,
+    evidence,
+  };
 }
 
 async function stepRegister(c: Ctx): Promise<Finding> {
   const step: StepId = 'register';
   const as = c.as!;
+  const callback = (c.callback = callbackFor(c.host, c.entered, as, String((c.prm!.authorization_servers as unknown[])[0])));
   const cimd = as.client_id_metadata_document_supported === true;
   const methods = Array.isArray(as.token_endpoint_auth_methods_supported) ? (as.token_endpoint_auth_methods_supported as string[]) : ['client_secret_basic'];
   const reg = typeof as.registration_endpoint === 'string' ? as.registration_endpoint : undefined;
-  const hostCimd = !!c.host.cimdClientId && cimd && (!c.host.cimdNeedsNone || methods.includes('none'));
+  const { cimdAuth } = c.host;
+  const hostCimd = !!callback.cimdClientId && cimd && (!cimdAuth || cimdAuth.some((m) => methods.includes(m)));
   if (hostCimd) {
     c.clientMode = 'cimd';
-    c.clientId = c.host.cimdClientId;
-    return { step, status: 'pass', summary: `Client ID metadata document supported; ${c.host.short} will use ${c.host.cimdClientId}.` };
+    c.clientId = callback.cimdClientId;
+    return { step, status: 'pass', summary: `Client ID metadata document supported; ${c.host.short} will use ${c.clientId}.` };
   }
   if (reg) {
+    const port = wrongPort(c, step, 'The registration endpoint', reg, 'port443SignIn');
+    if (port) return port;
     c.clientMode = 'dcr';
-    const note = cimd && c.host.cimdClientId && !methods.includes('none') ? ' (CIMD is advertised, but without "none" in token_endpoint_auth_methods_supported, so the host falls back to DCR)' : '';
+    const note = cimd && c.host.cimdClientId ? ' (CIMD is advertised, but without "none" in token_endpoint_auth_methods_supported, so the host falls back to DCR)' : '';
     return { step, status: 'pass', summary: `Dynamic client registration available at ${reg}${note}.` };
   }
   return {
@@ -1042,7 +1174,7 @@ async function registerWith(c: Ctx, redirect: string): Promise<{ r: HttpResult; 
 
 async function stepRedirect(c: Ctx): Promise<Finding> {
   const step: StepId = 'redirect';
-  const primary = concreteRedirect(c.host.redirectUris[0]);
+  const primary = c.callback!.redirectUri;
   c.redirectUri = primary;
   if (c.clientMode === 'cimd') {
     // No registration call: the redirect is first judged at the authorization endpoint.
@@ -1085,7 +1217,7 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
       why: other
         ? `It accepted ${other.uri} but not ${primary}. ${c.host.short} sends ${primary} and cannot be configured otherwise, so one of localhost and 127.0.0.1 always breaks someone. RFC 8252 says loopback redirects must accept any port.`
         : redirectError
-          ? `${c.host.short} always sends ${primary}. If the allowlist does not include it, sign-in fails before the consent screen.`
+          ? `${redirectUse(c)} If the allowlist does not include it, sign-in fails before the consent screen.`
           : 'Registration must return 201 with a client_id for the redirect URI the host sends.',
       fix: !(redirectError || other)
         ? `Make the registration endpoint accept a public client (token_endpoint_auth_method "none") with redirect_uris [${primary}] and return 201 with a client_id. Check its logs for this error.`
@@ -1123,6 +1255,14 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
     }
   }
   return { step, status: 'pass', summary: `Registered a test client with redirect ${primary}.`, evidence };
+}
+
+/** Which redirect URI the host sends, and why it is this one. */
+function redirectUse(c: Ctx): string {
+  const { shown, madeUpId } = c.callback!;
+  if (!c.host.perServer || shown === c.host.redirectUris[0]) return `${c.host.short} always sends ${c.redirectUri}.`;
+  if (!madeUpId) return `${c.host.short} sends ${c.redirectUri} to this server.`;
+  return `${c.host.short} sends ${shown}, with an ID of its own for each server, because your authorization server does not identify itself in its answers (RFC 9207). This check used a made-up ID. If you allowed the exact address that ${c.host.short} shows for your server, ignore this. Servers published before these IDs keep ${c.host.redirectUris[0]}.`;
 }
 
 /** Visible text of an HTML page (tags, scripts and styles removed). */
@@ -1228,7 +1368,7 @@ function authorizeUrl(c: Ctx): { url: URL; state: string; shown: string } {
   c.verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash('sha256').update(c.verifier).digest());
   const state = b64url(randomBytes(12));
-  let scope = c.wwwAuth?.params.scope ?? (Array.isArray(c.prm?.scopes_supported) ? (c.prm!.scopes_supported as string[]).join(' ') : undefined);
+  let scope = c.wwwAuth?.params.scope ?? (Array.isArray(c.prm?.scopes_supported) ? (c.prm!.scopes_supported as string[]).join(' ') : fallbackScopes(c)?.join(' '));
   // Seen from Claude in claude-ai-mcp#1343 and #1424: offline_access is added when the server offers it.
   const offered = c.as!.scopes_supported;
   if (Array.isArray(offered) && offered.includes('offline_access') && !scope?.split(' ').includes('offline_access')) {
@@ -1253,6 +1393,7 @@ function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Fin
   const e = back.searchParams.get('error');
   if (e) {
     const d = back.searchParams.get('error_description') ?? '';
+    if (e === 'invalid_scope') return scopesRefused(c, d || e, evidence);
     return {
       step: /redirect/i.test(d) ? 'redirect' : step,
       status: 'fail',
@@ -1316,7 +1457,7 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
       status: 'fail',
       cause: 'redirect-refused',
       summary: `The authorization server rejects the redirect URI ${c.redirectUri}: "…${around}…".`,
-      why: `${c.host.short} always sends ${c.redirectUri}. Identity providers often show this as an error page instead of redirecting back, so the user sees it in the sign-in window and the host just waits.`,
+      why: `${redirectUse(c)} Identity providers often show this as an error page instead of redirecting back, so the user sees it in the sign-in window and the host just waits.`,
       fix: `Add ${c.redirectUri} to the client's allowed redirect URIs${c.clientMode === 'cimd' ? ` (the host's client ID metadata document ${c.clientId} lists it)` : ''}.`,
       hosts: [c.host.id],
       sources: src('loopbackHost'),
@@ -1336,13 +1477,14 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
   }
   const j = tryJson(r.text);
   const desc = String(j?.error_description ?? j?.error ?? visible.slice(0, 160));
+  if (j?.error === 'invalid_scope') return scopesRefused(c, desc, evidence);
   if (/redirect/i.test(String(j?.error_description ?? j?.error ?? visible))) {
     return {
       step: 'redirect',
       status: 'fail',
       cause: 'redirect-refused',
       summary: `The authorization server rejects the redirect URI ${c.redirectUri}: ${desc}.`,
-      why: `${c.host.short} always sends ${c.redirectUri}. An allowlist without it fails before the consent screen.`,
+      why: `${redirectUse(c)} An allowlist without it fails before the consent screen.`,
       fix: `Allow ${c.redirectUri} for this client.`,
       hosts: [c.host.id],
       sources: src('loopbackHost'),
@@ -1363,13 +1505,13 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
   };
 }
 
-async function tokenRequest(c: Ctx, params: Record<string, string>): Promise<{ r: HttpResult; j?: Record<string, unknown> }> {
+async function tokenRequest(c: Ctx, params: Record<string, string>, hostTimeoutMs = 0): Promise<{ r: HttpResult; j?: Record<string, unknown> }> {
   const r = await request(String(c.as!.token_endpoint), {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
     body: new URLSearchParams(params).toString(),
     userAgent: c.host.oauthUserAgent,
-    timeoutMs: c.timeoutMs,
+    timeoutMs: Math.max(c.timeoutMs, hostTimeoutMs), // never give up before the host does
   });
   return { r, j: tryJson(r.text) };
 }
@@ -1381,6 +1523,15 @@ function keepForRevocation(c: Ctx, tokens: Record<string, unknown>): void {
 
 async function stepToken(c: Ctx): Promise<Finding> {
   const step: StepId = 'token';
+  const methods = c.as!.token_endpoint_auth_methods_supported;
+  if (c.clientMode === 'cimd' && c.host.cimdAuth?.includes('private_key_jwt') && Array.isArray(methods) && !methods.includes('none')) {
+    return {
+      step,
+      status: 'stop',
+      summary: `Your token endpoint asks for private_key_jwt, which ${c.host.short} signs with its own key. This check cannot, so the steps from here on were not tested.`,
+      docs: [DOCS.chatgptAuth],
+    };
+  }
   const { r, j } = await tokenRequest(c, {
     grant_type: 'authorization_code',
     code: c.code!,
@@ -1388,7 +1539,7 @@ async function stepToken(c: Ctx): Promise<Finding> {
     client_id: c.clientId!,
     code_verifier: c.verifier!,
     resource: c.resource,
-  });
+  }, c.host.oauthTimeoutMs);
   const evidence = [`POST ${String(c.as!.token_endpoint)} grant_type=authorization_code: HTTP ${r.status} in ${r.ms} ms`];
   if (r.status === 415) {
     return {
@@ -1465,7 +1616,7 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
     refresh_token: t.refresh_token,
     client_id: c.clientId!,
     resource: c.resource,
-  });
+  }, c.host.refreshTimeoutMs);
   const evidence = [`POST ${String(c.as!.token_endpoint)} grant_type=refresh_token: HTTP ${r.status} ${String(j?.error ?? '')}`];
   if (r.status !== 200 || typeof j?.access_token !== 'string') {
     return {
@@ -1755,5 +1906,5 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     }
   }
   await revokeIssued(c);
-  return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes, facts: { headers: c.headers, issuer: typeof c.as?.issuer === 'string' ? c.as.issuer : undefined } };
+  return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes, facts: { headers: c.headers, issuer: typeof c.as?.issuer === 'string' ? c.as.issuer : undefined, redirectUri: c.callback?.shown } };
 }
