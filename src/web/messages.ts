@@ -29,7 +29,7 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'scopes the sign-in server refuses': { text: 'Claude asks for more permissions than the sign-in service allows, because your server does not say which ones it needs.', finds: ['scopes'] },
   'hostname not public': { text: 'The address works only inside your own network. Your browser can open it, but Claude cannot.', finds: ['dns'] },
   'URL redirects to another host': { text: 'The address sends visitors on to another address, and the sign-in gets lost on the way.', finds: ['url-redirect', 'redirect-to-http'] },
-  'trycloudflare.com address': { text: 'The server has a temporary trycloudflare.com address. The connection often breaks off after sign-in with those.', finds: ['quick-tunnel'] },
+  'trycloudflare.com address': { text: 'The server has a temporary trycloudflare.com address. Some people report that the connection breaks off after sign-in with those.', finds: ['quick-tunnel'] },
   'your account has no access': { text: 'Your account on that service is not allowed to use it with Claude.', finds: [] },
   'registration refused or rate limited': { text: 'The sign-in service does not accept Claude as a new app, or got too many requests.', finds: ['no-registration', 'needs-client-id'] },
   'a listed sign-in method is refused': { text: 'The sign-in service says that it takes apps with a password of their own, and then refuses Claude when it asks for one. This page cannot see that. Whoever runs the sign-in service can.', finds: [] },

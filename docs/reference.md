@@ -324,8 +324,9 @@ the browser back, and names these causes:
 Requests of one sign-in share a number in the recording. If two connections run
 at the same time, each is judged by its own requests.
 
-- Use a stable hostname. claude.ai has trouble with `trycloudflare.com`
-  addresses ([claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214)).
+- Use a stable hostname if you can. Some people report that claude.ai fails with
+  `trycloudflare.com` addresses ([claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214)).
+  In our own test it connected through one.
 - Anyone with the address can reach your server through the relay while it runs.
 - A recording keeps the first 200 requests and the latest 1800, and says how
   many it left out. Token requests and registrations may have 64 kB, other

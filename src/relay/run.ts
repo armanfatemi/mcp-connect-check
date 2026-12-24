@@ -60,7 +60,7 @@ export async function runRelay(o: { upstream: string; port: number; out: string;
   print(`Relaying to ${new URL(o.upstream).origin}. Give the host this address instead of your own:\n\n  ${relay.url}\n\n`);
   if (!o.publicBase) print('This address works on this machine only. For claude.ai or ChatGPT, put a public HTTPS address in front and pass it as --public-url.\n');
   if (o.publicBase && /\.trycloudflare\.com$/.test(new URL(o.publicBase).hostname)) {
-    print('Warning: claude.ai has trouble with trycloudflare.com addresses (github.com/anthropics/claude-ai-mcp/issues/1214). Use a stable hostname, or you may be testing the tunnel.\n');
+    print('Note: some people report that claude.ai fails with trycloudflare.com addresses (github.com/anthropics/claude-ai-mcp/issues/1214). If it fails here, try a stable hostname before you blame your server.\n');
   }
   print('Anyone with the address can reach your server through it while this runs. Make one connection attempt, then press Ctrl+C.\n\n');
   await new Promise<void>((resolve) => {
