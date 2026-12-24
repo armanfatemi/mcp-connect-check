@@ -667,7 +667,10 @@ step-by-step questions, so these were made without asking.
       cost.
     - Google's pages that we read do not say how `X-Forwarded-For` reaches the
       container. `scripts/verify-hosted.ts` tests it from outside: 35 requests
-      with made-up addresses must run into the limit of one visitor.
+      with made-up addresses must run into the limit of one visitor. They do on
+      Cloud Run, and IPv4 and IPv6 from one computer count as two visitors, so
+      the last entry is the visitor's address.
     - A page for others now says that its hosting company may log visits, and
       with `--contact` how to reach whoever runs it.
-    - Not tested yet: a real deployment.
+    - Cloud Run takes the processor away between requests. The limits still end
+      on time: we were let in again 10 minutes and 25 seconds after the start.

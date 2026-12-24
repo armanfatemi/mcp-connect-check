@@ -1,8 +1,8 @@
 # The web page on Google Cloud Run
 
 Read [hosting.md](hosting.md) first: it says what the page protects against and
-what it does not. This guide was written on 2026-12-24 from Google's
-documentation. The container was tested on a local computer, not on Cloud Run yet.
+what it does not. We followed this guide on 2026-12-24 in a new project, and
+every test at the end of it passed.
 
 **What it costs.** Nothing while nobody uses it, because it then stops. There is
 a free allowance each month, about 50 hours of checks at this size. If someone
@@ -33,7 +33,16 @@ NUMBER=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
 gcloud projects add-iam-policy-binding "$PROJECT" --condition=None \
   --member "serviceAccount:$NUMBER-compute@developer.gserviceaccount.com" \
   --role roles/run.builder
+
+# Google may have made that account an editor of the whole project. It does not
+# need that. "Policy binding not found" means that it was not one.
+gcloud projects remove-iam-policy-binding "$PROJECT" --condition=None \
+  --member "serviceAccount:$NUMBER-compute@developer.gserviceaccount.com" \
+  --role roles/editor
 ```
+
+These rights can take a few minutes to work. If the first deployment ends with
+`PERMISSION_DENIED`, wait and run it again.
 
 ## Put it online
 
@@ -48,7 +57,16 @@ Everyone can read the contact, so choose one you want to be public.
 Then test it, and follow what the last lines say:
 
 ```sh
-node scripts/verify-hosted.ts https://mcp-connect-NUMBER.us-central1.run.app
+URL=https://mcp-connect-NUMBER.us-central1.run.app
+node scripts/verify-hosted.ts "$URL"
+```
+
+If your connection has both IPv4 and IPv6, you do not need the phone: one of the
+two is refused, and the other is another visitor.
+
+```sh
+for v in 4 6; do curl -$v -s -H "origin: $URL" -H 'content-type: application/json' \
+  -d '{}' -w ' %{http_code}\n' "$URL/api/check"; done    # 429 for one, 400 for the other
 ```
 
 ## Your own domain
