@@ -63,11 +63,14 @@ const needsDetail = (f: Finding) => f.status === 'fail' || f.status === 'warn' |
 const cell = (s: string) => redactText(s).replace(/\s+/g, ' ').replace(/([\\|<>`[\]!])/g, '\\$1').replace(/@(?=\w)/g, '@\u200b');
 
 /** Findings also name the path on its own, where redactText cannot tell it from other text. No brackets: they would end the URL for redactText. */
-function withoutPathSecrets(r: Report): Report {
-  let json = JSON.stringify(r);
-  for (const seg of new URL(r.url).pathname.split('/')) if (looksSecret(seg)) json = json.replaceAll(seg, 'REDACTED');
-  return JSON.parse(json) as Report;
+function hidePathSecrets(url: string, text: string): string {
+  for (const seg of new URL(url).pathname.split('/')) if (looksSecret(seg)) text = text.replaceAll(seg, 'REDACTED');
+  return text;
 }
+const withoutPathSecrets = (r: Report) => JSON.parse(hidePathSecrets(r.url, JSON.stringify(r))) as Report;
+
+/** One text about a checked server, fit to send to someone else. */
+export const shareableText = (url: string, text: string) => redactText(hidePathSecrets(url, text));
 
 export function shareableMarkdown(all: Report[]): string {
   const reports = all.map(withoutPathSecrets);

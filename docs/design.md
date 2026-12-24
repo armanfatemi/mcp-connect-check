@@ -75,7 +75,7 @@ healthy fixture must report all clear.
 - `relay`: a recording reverse proxy in front of the real server, with a diagnosis of which side stopped (`src/relay/`).
 - `--from-cloud`: the `network` step, through Globalping (`src/check/cloud.ts`).
 - `explain`: from an error message to its likely causes (`src/errors.ts`, `src/explain.ts`).
-- `web`: the discovery part of the check as a page (`src/web/`). Each check runs in a worker thread, which reports steps as they finish. `src/check/guard.ts` decides which addresses it may connect to. See [hosting.md](hosting.md) for running it for others.
+- `web`: the discovery part of the check as a page (`src/web/`). Each check runs in a worker thread, which reports steps as they finish. `src/check/guard.ts` decides which addresses it may connect to. Its wording for site owners is in `src/web/words.ts` (what a check found) and `src/web/messages.ts` (the messages of `src/errors.ts`). See [hosting.md](hosting.md) for running it for others.
 - `--report`, `--host all` and `action.yml` (`src/share.ts`).
 
 ## Not in v1

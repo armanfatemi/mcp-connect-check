@@ -70,10 +70,10 @@ const HEADERS = {
   'permissions-policy': 'camera=(), geolocation=(), microphone=()',
 };
 
-/** Run from source, the page's script is still TypeScript; in the package tsc has compiled it. */
-function clientScript(): string {
-  if (!import.meta.url.endsWith('.ts')) return readFileSync(new URL('./client.js', import.meta.url), 'utf8');
-  return stripTypeScriptTypes(readFileSync(new URL('./client.ts', import.meta.url), 'utf8'));
+/** Run from source, the page's scripts are still TypeScript; in the package tsc has compiled them. */
+function script(name: string): string {
+  if (!import.meta.url.endsWith('.ts')) return readFileSync(new URL(`./${name}.js`, import.meta.url), 'utf8');
+  return stripTypeScriptTypes(readFileSync(new URL(`./${name}.ts`, import.meta.url), 'utf8')).replace(/(from '\.\/\w+)\.ts'/g, "$1.js'");
 }
 const WORKER = new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url);
 
@@ -129,7 +129,8 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
   const files: Record<string, [type: string, body: string]> = {
     '/': ['text/html; charset=utf-8', PAGE],
     '/style.css': ['text/css; charset=utf-8', STYLE],
-    '/client.js': ['text/javascript; charset=utf-8', clientScript()],
+    '/client.js': ['text/javascript; charset=utf-8', script('client')],
+    '/match.js': ['text/javascript; charset=utf-8', script('match')],
     '/icon.svg': ['image/svg+xml', ICON],
   };
   const running = new Map<string, number>();

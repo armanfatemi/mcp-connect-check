@@ -30,6 +30,23 @@ h2:focus { outline: none; }
 .error { margin: .5rem 0 0; color: var(--cut); font-weight: 600; }
 .error:empty { display: none; }
 
+/* The message people start from. */
+.start { margin-bottom: 2rem; }
+.start label { display: block; margin-bottom: .35rem; font-weight: 600; }
+.start textarea { display: block; width: 100%; min-height: 3.25rem; max-height: 14rem; padding: .7rem .9rem; border: 2px solid var(--wire); border-radius: 10px; background: var(--sheet); color: var(--ink); font: inherit; resize: vertical; field-sizing: content; }
+.start textarea::placeholder { color: var(--dim); opacity: 1; }
+.start ul { margin: .25rem 0 1rem; padding: 0; list-style: none; }
+.start li a { display: inline-block; padding: .3rem 0; }
+.message { margin: 0 0 2.5rem; padding: clamp(1.1rem, 4vw, 2rem); border-radius: 14px; background: var(--sheet); }
+.message[hidden] { display: none; }
+.message h2 { margin: 0; font-size: 1.375rem; }
+.message h3 { margin: 1.5rem 0 .5rem; font-size: 1.125rem; }
+.message ol { padding-left: 1.4rem; }
+.message ol > li { margin: .7rem 0; padding-left: .25rem; }
+.message li p { margin: 0; }
+.message li summary { color: var(--dim); font-size: 1rem; }
+.message .on { margin-bottom: 0; }
+
 /* The app, the wire, the server. */
 .line { display: grid; grid-template-columns: 10rem minmax(2.5rem, 1fr) minmax(0, 28rem); align-items: end; }
 .end label { display: block; margin-bottom: .35rem; font-weight: 600; }
@@ -79,6 +96,8 @@ button { font: inherit; font-weight: 600; cursor: pointer; border-radius: 10px; 
 .code { position: relative; margin: .75rem 0; border-radius: 8px; background: var(--code); }
 .code pre { margin: 0; padding: 1rem; padding-right: 5.5rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .code button { position: absolute; top: .4rem; right: .4rem; min-height: 2.25rem; padding: 0 .75rem; border: 1px solid var(--rule); border-radius: 6px; background: var(--sheet); color: var(--ink); font-size: .9375rem; }
+.letter pre { font: inherit; padding-bottom: 4rem; padding-right: 1rem; }
+.letter button { top: auto; bottom: .75rem; right: auto; left: 1rem; min-height: 2.5rem; border: 0; background: var(--wire); color: var(--on-wire); font-size: 1rem; }
 summary { padding: .45rem 0; cursor: pointer; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem 1rem; margin-top: 2rem; }
 .actions p { margin: 0; }
@@ -102,7 +121,7 @@ summary { padding: .45rem 0; cursor: pointer; }
 .steps .todo::before { left: .53rem; }
 .steps .todo .name { color: var(--dim); font-weight: 400; }
 .name { font-weight: 600; }
-.mark { margin-left: .6rem; color: var(--dim); }
+.mark { margin-left: .6rem; white-space: nowrap; color: var(--dim); }
 .fail .mark { color: var(--cut); font-weight: 600; }
 .warn .mark { color: var(--care); font-weight: 600; }
 .steps summary { display: inline-block; padding: 0; list-style: none; }
@@ -128,7 +147,7 @@ footer h2 { margin: 0; color: var(--ink); font-size: 1.125rem; }
   .line[data-state=cut] i:first-child { transform: rotate(-22deg); transform-origin: top; margin: 0 0 2px; }
   .line[data-state=cut] i:last-child { transform: rotate(-22deg); transform-origin: bottom; margin: 2px 0 0; }
   #check { width: 100%; }
-  .code pre { padding-right: 1rem; padding-top: 3.25rem; }
+  .code:not(.letter) pre { padding-right: 1rem; padding-top: 3.25rem; }
 }
 @keyframes fall { to { background-position: 0 18px; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; } }

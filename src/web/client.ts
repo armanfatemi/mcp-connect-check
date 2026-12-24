@@ -1,6 +1,8 @@
 // The page's own script. It builds every element itself and puts what the
 // server said in as text, never as HTML.
+import { findMatches } from './match.ts';
 import type { Advice, Message, Result, StepView } from './view.ts';
+import type { Letter } from './words.ts';
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const form = byId<HTMLFormElement>('form');
@@ -40,36 +42,60 @@ async function copy(text: string, b: HTMLElement, label: string): Promise<boolea
   }
   b.textContent = 'Copied';
   progress.textContent = 'Copied';
-  setTimeout(() => (b.textContent = label), 2000);
+  setTimeout(() => {
+    b.textContent = label;
+    if (progress.textContent === 'Copied') progress.textContent = '';
+  }, 2000);
   return true;
 }
 
-function code(text: string): HTMLElement {
+/** A text to copy, with its button. */
+function copyBox(text: string, className: string, label: string, name = label): HTMLElement {
   const pre = el('pre', '', text);
-  const b = el('button', '', 'Copy') as HTMLButtonElement;
+  const b = el('button', '', label) as HTMLButtonElement;
   b.type = 'button';
+  b.setAttribute('aria-label', name);
   b.addEventListener('click', async () => {
-    if (!(await copy(text, b, 'Copy'))) getSelection()?.selectAllChildren(pre);
+    if (!(await copy(text, b, label))) getSelection()?.selectAllChildren(pre);
   });
-  return el('div', 'code', pre, b);
+  return el('div', className, pre, b);
 }
+const code = (text: string, what: string) => copyBox(text, 'code', 'Copy', `Copy ${what}`);
+const letter = (l: Letter): Child[] => [
+  copyBox(l.text, 'code letter', 'Copy message', `Copy message for ${l.to}`),
+  el('p', 'hint', 'Known secrets are removed. Read it through before you send it.'),
+];
 
 function recipe(r: Advice['recipes'][number]): Child[] {
-  return [r.steps.length > 1 ? el('ol', '', ...r.steps.map((s) => el('li', '', s))) : el('p', '', r.steps[0]), !!r.code && code(r.code), links(r.docs)];
+  return [r.steps.length > 1 ? el('ol', '', ...r.steps.map((s) => el('li', '', s))) : el('p', '', r.steps[0]), !!r.code && code(r.code, 'the exact change'), links(r.docs)];
 }
+const fold = (title: string, ...children: Child[]) => el('details', '', el('summary', '', title), ...children);
 
-function advice(a: Advice): HTMLElement {
+/** Words for everyone first. The exact change and the technical words are folded away. */
+function advice(a: Advice, problem: boolean): HTMLElement {
   return el(
     'section',
     'advice',
     el('h3', '', a.title),
-    !!a.why && el('p', '', a.why),
-    a.inferred && el('p', 'saw', "This comes from other people's reports, not from the app's documentation."),
-    el('h4', '', 'How to fix it'),
-    ...a.recipes.flatMap((r) => [r.title !== 'What to change' && el('h5', '', r.title), ...recipe(r)]),
-    a.perSdk.length > 0 && el('h5', '', 'If you built the server yourself, choose what you used'),
-    ...a.perSdk.map((r) => el('details', '', el('summary', '', r.title), ...recipe(r))),
-    el('details', '', el('summary', '', 'What the check saw'), el('p', 'saw', a.saw), links(a.links)),
+    el('p', '', a.why),
+    el('h4', '', 'What to do'),
+    el('p', '', el('strong', '', a.who)),
+    a.steps.length > 1 ? el('ol', '', ...a.steps.map((s) => el('li', '', s))) : el('p', '', a.steps[0]),
+    !!a.enter && code(a.enter, 'the address'),
+    ...(a.letter ? (problem ? [el('h4', '', `Message for ${a.letter.to}`), ...letter(a.letter)] : [fold(`Message for ${a.letter.to}`, ...letter(a.letter))]) : []),
+    fold(
+      'The exact change',
+      ...a.recipes.flatMap((r) => [r.title !== 'What to change' && el('h5', '', r.title), ...recipe(r)]),
+      a.perSdk.length > 0 && el('h5', '', 'For the developer: choose what the server is built with'),
+      ...a.perSdk.map((r) => fold(r.title, ...recipe(r))),
+    ),
+    fold(
+      'What the check saw',
+      el('p', 'saw', a.saw),
+      !!a.reason && el('p', 'saw', a.reason),
+      a.inferred && el('p', 'saw', "This comes from other people's reports, not from the app's documentation."),
+      links(a.links),
+    ),
   );
 }
 
@@ -80,13 +106,13 @@ function stepRow(s: StepView): HTMLElement {
   return el(
     'li',
     s.status,
-    el('details', '', el('summary', '', el('span', 'name', s.label), el('span', 'mark', mark)), el('p', '', s.summary), s.evidence.length > 0 && el('pre', '', s.evidence.join('\n'))),
+    el('details', '', el('summary', '', el('span', 'name', s.label), ' ', el('span', 'mark', mark)), el('p', '', s.plain), el('pre', '', [s.summary, ...s.evidence].join('\n'))),
   );
 }
 
 /** The step list, redrawn row by row as answers come in. */
 function stepList(steps: { id: string; label: string }[]) {
-  const todo = (s: { label: string }) => el('li', 'todo', el('span', 'name', s.label), el('span', 'mark'));
+  const todo = (s: { label: string }) => el('li', 'todo', el('span', 'name', s.label), ' ', el('span', 'mark'));
   const list = el('ol', '', ...steps.map(todo));
   const markNow = () => {
     const next = list.querySelector('.todo');
@@ -122,11 +148,26 @@ function show(section: HTMLElement): void {
   heading.focus();
 }
 
+/** What the result says about the message the visitor chose. */
+function compared(r: Result): Child[] {
+  if (!chosen) return [];
+  const saw = `You saw "${chosen.querySelector('h2')!.textContent}". `;
+  const causes = [...chosen.querySelectorAll<HTMLElement>('[data-finds]')];
+  const fits = causes.some((li) => r.causes.some((c) => li.dataset.finds!.split(' ').includes(c)));
+  if (r.problem) return [el('p', '', `${saw}${fits ? 'This is one of its known causes.' : 'This is not one of its usual causes, but it does stop the connection.'} Check again when it is fixed, because there can be a second problem.`)];
+  if (fits) return [el('p', '', `${saw}One of its known causes is below, under "Works, but worth fixing".`)];
+  const left = causes.filter((li) => !li.dataset.finds).map((li) => el('li', '', li.querySelector('p')!.textContent!));
+  // Its name was tested, its network cannot be.
+  if (r.next?.letter && causes.some((li) => li.dataset.finds!.includes('ua-blocked'))) left.unshift(el('li', '', "A firewall that blocks only the app's own network."));
+  if (!left.length) return [el('p', '', `${saw}The check found none of its known causes.`)];
+  return [el('p', '', `${saw}The check found none of the causes it can test for. ${left.length > 1 ? 'These are' : 'This one is'} left:`), el('ul', 'left', ...left)];
+}
+
 function verdict(r: Result): HTMLElement {
   const label = 'Copy report';
   const b = el('button', 'quiet', label) as HTMLButtonElement;
   b.type = 'button';
-  const actions = el('div', 'actions', b, el('p', 'hint', 'For a support request or a colleague. Known secrets are removed, but read it before you share it.'));
+  const actions = el('div', 'actions', b, el('p', 'hint', 'All technical details, for a developer or a support request. Known secrets are removed, but read it before you share it.'));
   b.addEventListener('click', async () => {
     if ((await copy(r.markdown, b, label)) || actions.nextElementSibling?.matches('.report')) return;
     const box = el('textarea', 'report') as HTMLTextAreaElement;
@@ -136,15 +177,30 @@ function verdict(r: Result): HTMLElement {
     actions.after(box);
     box.select();
   });
+  const { next } = r;
   return el(
     'section',
     `verdict ${r.verdict}`,
     el('h2', '', r.title),
     el('p', '', r.lead),
-    !!r.problem && advice(r.problem),
-    !!r.next && el('div', 'advice', el('h3', '', 'Test the rest'), el('p', '', r.next.text), code(r.next.command)),
+    ...compared(r),
+    !!r.problem && advice(r.problem, true),
     r.warnings.length > 0 && el('h2', 'more', r.problem ? 'Also worth fixing' : 'Works, but worth fixing'),
-    ...r.warnings.map(advice),
+    ...r.warnings.map((w) => advice(w, false)),
+    !!next &&
+      el(
+        'section',
+        'advice',
+        el('h3', '', next.title),
+        el('p', '', next.text),
+        ...(next.letter ? (r.verdict === 'pass' ? letter(next.letter) : [fold(`If it fails after you signed in: message for ${next.letter.to}`, el('p', '', "A firewall may block the app's own network, which this page cannot test."), ...letter(next.letter))]) : []),
+        !!next.command &&
+          fold(
+            'For a developer: test the sign-in in a terminal',
+            el('p', '', 'This needs Node.js 22.18 or later. It registers a test app at the sign-in service and opens the sign-in page in your browser.'),
+            code(next.command, 'the command'),
+          ),
+      ),
     actions,
   );
 }
@@ -191,7 +247,7 @@ async function check(): Promise<void> {
     } else {
       steps?.end();
       line.dataset.state = m.type === 'error' ? 'idle' : { fail: 'cut', pass: 'whole', stopped: 'partial' }[m.result.verdict];
-      show(m.type === 'done' ? verdict(m.result) : el('section', 'verdict', el('h2', '', m.title), el('p', '', m.text), !!m.command && code(m.command)));
+      show(m.type === 'done' ? verdict(m.result) : el('section', 'verdict', el('h2', '', m.title), el('p', '', m.text), !!m.command && code(m.command, 'the command')));
       return;
     }
   }
@@ -231,3 +287,58 @@ function hostChanged(): void {
 }
 host.addEventListener('change', hostChanged);
 hostChanged();
+
+// The message people start from. Its address (#could-not-reach) can be shared; the pasted text goes nowhere.
+const known = [...document.querySelectorAll<HTMLElement>('.message')].map((section) => ({ section, kind: section.dataset.kind!, match: JSON.parse(section.dataset.match!) as string[] }));
+const pasted = byId<HTMLTextAreaElement>('message');
+let chosen: HTMLElement | undefined;
+
+function choose(section: HTMLElement | undefined, others: HTMLElement[] = []): void {
+  if (section !== chosen) {
+    if (chosen) chosen.hidden = true;
+    chosen = section;
+    if (section) {
+      section.hidden = false;
+      host.value = section.dataset.host!;
+      hostChanged();
+    }
+  }
+  const also = byId('also');
+  also.hidden = !others.length;
+  also.replaceChildren('It also looks like: ', ...others.flatMap((o, i) => [i ? ', ' : '', messageLink(o)]));
+}
+
+function messageLink(section: HTMLElement): HTMLElement {
+  const a = el('a', '', section.querySelector('h2')!.textContent!) as HTMLAnchorElement;
+  a.href = `#${section.id}`;
+  return a;
+}
+
+let typing: ReturnType<typeof setTimeout> | undefined;
+pasted.addEventListener('input', () => {
+  clearTimeout(typing);
+  typing = setTimeout(() => {
+    const [first, ...others] = findMatches(known, pasted.value).map((k) => k.section);
+    choose(first, others);
+    const unknown = !first && pasted.value.trim().length > 0;
+    byId('unknown').hidden = !unknown;
+    progress.textContent = first ? `Found: ${first.querySelector('h2')!.textContent}. The likely causes are below.` : unknown ? byId('unknown').textContent : '';
+    history.replaceState(null, '', first ? `#${first.id}` : location.pathname + location.search);
+  }, 400);
+});
+
+function fromAddress(): void {
+  const section = known.find((k) => `#${k.section.id}` === location.hash)?.section;
+  if (!section) return;
+  pasted.value = section.querySelector('h2')!.textContent!;
+  byId('unknown').hidden = true;
+  byId<HTMLDetailsElement>('list').open = false;
+  choose(section);
+  section.querySelector('h2')!.focus();
+}
+addEventListener('hashchange', fromAddress);
+// A link to the message that is already open changes no address.
+byId('list').addEventListener('click', (e) => {
+  if ((e.target as Element).closest('a')?.hash === location.hash) fromAddress();
+});
+fromAddress();

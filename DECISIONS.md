@@ -395,3 +395,26 @@ step-by-step questions, so these were made without asking.
       Claude), Microsoft's releasecommunications server is the one in #116260
       (now fails for Claude Code, warns for Claude), and docsmcp.googleapis.com
       is described above (now a warning for Claude Code).
+33. **The web page starts from a message, in plain words (2026-12-24).** Its
+    visitors run a site, often on WordPress, and do not know what OAuth, a user
+    agent or an edge is.
+    - The message field is above the address and optional. The likely causes
+      open between the two, so the check is always the next step. A message has
+      a fragment (`#could-not-reach`) that can be shared.
+    - All known messages are in the page, and matching runs in the browser, so
+      pasted text is never sent. `src/web/match.ts` is shared with `explain`
+      and served as a second script; the content security policy is unchanged.
+    - The page's wording is its own: `src/web/words.ts` for findings and
+      `src/web/messages.ts` for messages. The CLI keeps its texts. The exact
+      words, recipes and sources are folded away below. Tests fail when a
+      cause has no plain words, or when these use the technical terms.
+    - Each answer says who has to act. Where that is someone else, there is a
+      message to send them. It goes through the same redaction as the report.
+    - The result says whether the chosen message fits what was found. When
+      nothing was found, it lists the causes the page cannot test. A firewall
+      that blocks only the app's own network is one of them, so a pass comes
+      with a message for the web host too.
+    - A missing challenge and missing sign-in details are one fault, shown
+      once. On a WordPress site whose REST API is closed, that is the answer,
+      not "the plugin has no sign-in".
+    - HTTP 5xx has its own answer. "Wrong address" was misleading there.

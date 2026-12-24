@@ -9,6 +9,8 @@ import { ANTHROPIC_EGRESS, HOSTS, concreteRedirect } from '../hosts.ts';
 import type { ProjectKind, Stack } from './stack.ts';
 
 export interface Recipe {
+  /** Lets the web page find its own, plainer words for this recipe. */
+  id?: 'wp-rest-closed' | 'wp-well-known' | 'wp-no-sign-in' | 'wp-no-route' | 'wp-permalinks';
   title: string;
   steps: string[];
   code?: string;
@@ -192,6 +194,7 @@ function wordpress(i: RecipeInput, v: Vars): Recipe[] {
     const names = [...new Set([...all.matchAll(/(?:\/wp-json\\?\/|rest_route=\/)([\w-]+)\\?\//g)].map((m) => m[1]))];
     return [
       {
+        id: 'wp-rest-closed',
         title: 'WordPress: let the MCP plugin past the "logged-in users only" rule',
         steps: [
           'Something on the site closes the REST API to visitors, so the MCP plugin cannot start a sign-in. Search functions.php, wp-content/mu-plugins and your snippets for rest_authentication_errors. If a security plugin does it, exempt the MCP plugin in its settings.',
@@ -206,6 +209,7 @@ function wordpress(i: RecipeInput, v: Vars): Recipe[] {
   if ((cause === 'resource-metadata' || cause === 'server-metadata') && /\/\.well-known\/\S*( which answers|:) HTTP 403/.test(seen)) {
     const known = server.startsWith('nginx') ? [NGINX_DOTFILES] : /^(apache|litespeed)/.test(server) ? [APACHE_DOTFILES] : [APACHE_DOTFILES, NGINX_DOTFILES];
     return known.map((code) => ({
+      id: 'wp-well-known',
       title: `WordPress on ${code === NGINX_DOTFILES ? 'nginx' : 'Apache or LiteSpeed'}: open /.well-known/`,
       steps: [
         'A rule that hides files starting with a dot usually hides /.well-known/ too, where sign-in starts. Keep the rule, and exempt that folder:',
@@ -239,7 +243,7 @@ function wordpress(i: RecipeInput, v: Vars): Recipe[] {
       `Without OAuth: create an application password under Users > Profile, for a user with no more rights than needed. In ${v.hostName}, add a request header named Authorization with the output of the command below as its value. Everyone who uses that connector then acts as that user.`,
       'Application passwords need HTTPS, and Wordfence turns them off by default (its option is called "Disable WordPress application passwords").',
     ];
-    return [{ title: 'WordPress: add a way to sign in', steps, code: `printf 'Basic %s\\n' "$(printf '%s' '<user>:<application password>' | base64 | tr -d '\\n')"`, docs: [...(i.report.host === 'claude' ? [DOC.claudeHeaders] : []), DOC.wpAuth, 'https://github.com/soflyy/agent-connector-for-wp'] }];
+    return [{ id: 'wp-no-sign-in', title: 'WordPress: add a way to sign in', steps, code: `printf 'Basic %s\\n' "$(printf '%s' '<user>:<application password>' | base64 | tr -d '\\n')"`, docs: [...(i.report.host === 'claude' ? [DOC.claudeHeaders] : []), DOC.wpAuth, 'https://github.com/soflyy/agent-connector-for-wp'] }];
   }
 
   if (cause === 'not-mcp') {
@@ -247,6 +251,7 @@ function wordpress(i: RecipeInput, v: Vars): Recipe[] {
     if (/rest_no_route/.test(seen)) {
       return [
         {
+          id: 'wp-no-route',
           title: 'WordPress: nothing is registered at this address',
           steps: [
             'WordPress answers, but no plugin serves this path. Check that the MCP plugin is active and its MCP server is turned on, and copy the address from its settings.',
@@ -258,6 +263,7 @@ function wordpress(i: RecipeInput, v: Vars): Recipe[] {
     }
     return [
       {
+        id: 'wp-permalinks',
         title: 'WordPress: turn on pretty permalinks',
         steps: [
           `Open ${root}/wp-json/ in a browser. If it shows a web page or "Not Found" instead of JSON, WordPress does not get these requests: go to Settings > Permalinks, choose anything except Plain, and press Save Changes.`,

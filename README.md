@@ -99,8 +99,9 @@ For anything else you get general advice.
 npx mcp-connect-check web
 ```
 
-Open the address it prints. Paste your server's address, choose the app and
-press Check. You get the first problem, how to fix it, and a report to copy.
+Open the address it prints. Paste the error message to see its likely causes,
+or your server's address to check it. You get the first problem in plain words,
+who has to fix it, and a message to send to your web host or developer.
 The page never registers a client and never signs in.
 
 ## Other commands

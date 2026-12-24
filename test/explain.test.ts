@@ -4,7 +4,8 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ERRORS } from '../src/errors.ts';
-import { anchor, errorsMarkdown, explain, findErrors, issueUrl, normalize, withTable } from '../src/explain.ts';
+import { anchor, errorsMarkdown, explain, findErrors, issueUrl, withTable } from '../src/explain.ts';
+import { normalize } from '../src/web/match.ts';
 
 const root = path.join(import.meta.dirname, '..');
 const first = (text: string) => findErrors(text)[0]?.id;
