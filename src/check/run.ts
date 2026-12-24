@@ -3,6 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import net from 'node:net';
 import { ANTHROPIC_EGRESS, HOSTS, callbackFor, codexAcceptsEndpoints, loopbackVariants, typedCallback, type Callback, type HostId, type HostProfile } from '../hosts.ts';
+import { findEndpoint } from './endpoint.ts';
 import { NO_PUBLIC_ADDRESS } from './guard.ts';
 import {
   BROWSER_UA,
@@ -15,6 +16,7 @@ import {
   looksBlocked,
   modernRequest,
   oneConnection,
+  oneOff,
   parseSse,
   parseWwwAuthenticate,
   request,
@@ -24,6 +26,7 @@ import {
   type Agent,
   type ChallengeVendor,
   type HttpResult,
+  type ReqOptions,
   type RpcMessage,
 } from './http.ts';
 import { SECRET_ENV, clientAuth, explainRefusal, googleError, isJwt, isMicrosoft, providerName, safeForSecret, scrubber, type ManualClient, type Refusal } from './client.ts';
@@ -31,6 +34,7 @@ import { CLOUD_FIX, cloudFinding, cloudReach, type CloudOptions } from './cloud.
 import { isLoopback, listenForCallback, parsePasted, type LoginOptions } from '../login.ts';
 import { formActionBlocks, policiesOf } from '../consent.ts';
 import { DOCS, SOURCES, type SourceKey } from './sources.ts';
+import { openSse, type SseStream } from './sse.ts';
 
 /** need: nothing is broken, but the host cannot connect until a person enters a client ID. */
 export type Status = 'pass' | 'fail' | 'warn' | 'skip' | 'stop' | 'need';
@@ -60,6 +64,7 @@ export const CAUSES = [
   'dns',
   'tls',
   'unreachable',
+  'asleep',
   'url-redirect',
   'cloud-blocked',
   'ua-blocked',
@@ -72,6 +77,7 @@ export const CAUSES = [
   'initialize-error',
   'reply-unreadable',
   'legacy-sse',
+  'sse-endpoint',
   'blocked',
   'not-mcp',
   'sign-in-forced',
@@ -113,6 +119,8 @@ export interface Finding {
   challenge?: ChallengeVendor;
   /** The address that has to move, for cause 'port'. */
   address?: string;
+  /** Where an MCP server did answer, when the entered address is not one. */
+  endpoint?: string;
   summary: string;
   why?: string;
   fix?: string;
@@ -149,6 +157,8 @@ export interface CheckOptions {
   login?: LoginOptions;
   /** Also test from cloud networks through Globalping (sends the hostname to it). */
   cloud?: CloudOptions;
+  /** How long a server that accepts the connection may take to wake up (default 45 s, or `timeoutMs` if longer). */
+  wakeMs?: number;
   /** Called with each finding as soon as it is known. A step that comes again replaces it and all after it. */
   onFinding?: (f: Finding) => void;
 }
@@ -190,6 +200,15 @@ interface Ctx {
   modern?: boolean;
   /** What `initialize` gave, when the host uses 2026-07-28 but others of its connections do not. */
   legacy?: Pick<Ctx, 'initResult' | 'sessionId' | 'negotiatedVersion'>;
+  /** The host uses the old HTTP+SSE transport with this server. */
+  usesSse?: boolean;
+  /** Its event stream, while it is open. */
+  sse?: SseStream;
+  wakeMs: number;
+  /** How many more requests may be sent a second time, so that a slow server cannot double the length of a run. */
+  retries: number;
+  /** Requests that got an answer only the second time. */
+  flaky: string[];
   /** The opening was already warned about, before sign-in. */
   openingWarned?: boolean;
   authorizeResult?: Finding;
@@ -234,6 +253,40 @@ function authHeaders(c: Ctx): Record<string, string> {
   if (c.negotiatedVersion) h['mcp-protocol-version'] = c.negotiatedVersion;
   return h;
 }
+
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** Send a request that changes nothing, and once more if it got no answer: one lost request is not a verdict. */
+async function steady(c: Ctx, what: string, send: () => Promise<HttpResult>): Promise<HttpResult> {
+  const first = await send();
+  if (!oneOff(first) || c.retries <= 0) return first;
+  c.retries--;
+  await pause(500);
+  const second = await send();
+  if (!oneOff(second)) c.flaky.push(`${what} (${first.error?.code ?? (first.bodyTimedOut ? 'the answer was cut off' : `HTTP ${first.status}`)})`);
+  return second;
+}
+
+/** To the MCP endpoint, over the transport the host uses. */
+const send = (c: Ctx, o: ReqOptions): Promise<HttpResult> => (c.sse ? c.sse.send(o) : request(c.url.toString(), o));
+
+const isWebPage = (r: HttpResult): boolean => r.status === 200 && !r.bodyTimedOut && r.contentType.includes('text/html');
+
+/** Look for the MCP server on the same site, and where a redirect leads. */
+async function lookAround(c: Ctx, evidence: string[], to?: URL): Promise<{ endpoint?: string; target?: HttpResult }> {
+  // What the host itself could not use is no better address.
+  const usable = to && !to.username && (c.allowLocal || (to.protocol === 'https:' && !(c.host.id === 'claude' && to.port)));
+  const { found, target, tried } = await findEndpoint({ url: c.url, redirect: usable ? to : undefined, host: c.host, sse: !['no', 'unknown'].includes(c.host.legacySse), timeoutMs: c.timeoutMs });
+  evidence.push(tried);
+  return { endpoint: found, target };
+}
+
+/** The two texts of a failure whose cause is the address, once the right one is known. */
+const rightAddress = (c: Ctx, endpoint: string) => ({
+  endpoint,
+  why: `The address has to be that of the MCP endpoint itself. ${c.host.short} does not look for it elsewhere on the site, and often reports a sign-in or registration problem instead.`,
+  fix: `If that is the server you mean, enter this address in ${c.host.short}: ${endpoint}`,
+});
 
 /** Response headers that show what runs in front of the server. */
 function noteHeaders(c: Ctx, r: HttpResult): void {
@@ -309,9 +362,11 @@ async function stepReach(c: Ctx): Promise<Finding> {
   if (!net.isIP(u.hostname)) {
     let addrs: { address: string; family: number }[] = [];
     let timer: NodeJS.Timeout | undefined;
+    // Once more, unless the page for strangers asked: it makes every failed lookup take the same time.
+    const lookup = () => resolveName(u.hostname).catch((e) => (e.code === NO_PUBLIC_ADDRESS ? Promise.reject(e) : pause(300).then(() => resolveName(u.hostname))));
     try {
       addrs = await Promise.race([
-        resolveName(u.hostname),
+        lookup(),
         new Promise<never>((_, rej) => (timer = setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })), c.timeoutMs))),
       ]);
     } catch (e) {
@@ -375,13 +430,33 @@ async function stepReach(c: Ctx): Promise<Finding> {
   }
 
   const reachId = rpcSeq++;
-  const r = await request(u.toString(), {
+  const first: ReqOptions = {
     method: 'POST',
     headers: MCP_POST_HEADERS,
     body: initializeBody(reachId, c.host.protocolVersion, c.host.clientInfo),
     timeoutMs: c.timeoutMs,
     rpcId: reachId,
-  });
+  };
+  const t0 = Date.now();
+  let r = await request(u.toString(), first);
+  let asleep: Finding | undefined;
+  if (!r.ok && oneOff(r)) {
+    const { code } = r.error!;
+    evidence.push(`POST ${u.pathname}, first try: ${describe(r)}`);
+    if (code !== 'TIMEOUT') await pause(500);
+    // A hosting platform takes the connection and holds it while it starts the server. A dead server takes none.
+    r = await request(u.toString(), code === 'TIMEOUT' ? { ...first, timeoutMs: c.wakeMs, connectMs: c.timeoutMs } : first);
+    if (r.ok && code === 'TIMEOUT') {
+      const ms = Date.now() - t0;
+      evidence.push(`POST ${u.pathname}, second try, answered after ${Math.round(ms / 1000)} s in all: ${describe(r)}`);
+      // A gateway can say after a while that the server behind it is gone. And one late answer is not yet a server that is awake.
+      const next = oneOff(r) ? undefined : await request(u.toString(), first);
+      if (!next || oneOff(next)) return neverAwake(c, step, ms, next ? undefined : r.status, next ? [...evidence, `POST ${u.pathname}, third try: ${describe(next)}`] : evidence);
+      r = next;
+      asleep = slowStart(c, step, ms, evidence);
+    }
+    else if (r.ok) c.flaky.push(`POST ${u.pathname} (${code})`);
+  }
   if (!r.ok) {
     const code = r.error?.code ?? '';
     const tls = /CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/i.test(code + (r.error?.message ?? ''));
@@ -389,7 +464,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
       step,
       status: 'fail',
       cause: tls ? 'tls' : 'unreachable',
-      summary: tls ? `TLS failed: ${r.error?.message} (${code}).` : `No HTTP response: ${r.error?.message} (${code}).`,
+      summary: tls ? `TLS failed: ${r.error?.message} (${code}).` : `No HTTP response${evidence.some((e) => e.includes('first try')) ? ' in two tries' : ''}: ${r.error?.message} (${code}).`,
       why: tls
         ? 'Hosts verify the certificate chain against public CAs. A self-signed, expired, wrong-host or incomplete chain fails before any MCP traffic.'
         : 'The server did not answer from here. If it does not answer from the public internet either, no host can connect.',
@@ -413,13 +488,20 @@ async function stepReach(c: Ctx): Promise<Finding> {
       /* ignore */
     }
     if (target && target.host !== u.host) {
+      const { endpoint, target: there } = await lookAround(c, evidence, target);
+      const nothing = there && (isWebPage(there) || [404, 405].includes(there.status) || (there.status >= 300 && there.status < 400));
       return {
         step,
         status: 'fail',
         cause: 'url-redirect',
-        summary: `The URL redirects to another host: ${target.origin}.`,
+        endpoint,
+        summary: `The URL redirects to another host: ${target.origin}.${endpoint ? ` An MCP server answers at ${endpoint}.` : ''}`,
         why: 'Clients drop the Authorization header when a redirect changes host, so the target answers 401 and the connection fails with "Authorization with the MCP server failed". Local clients fail fast; claude.ai follows the redirect and fails later.',
-        fix: `Register the URL the server really answers on (${target.toString()}), not one that redirects to it.`,
+        fix: endpoint
+          ? rightAddress(c, endpoint).fix
+          : nothing
+            ? `Enter the URL the MCP server itself answers on. The redirect leads to ${target.toString()}, and that is not one: it answers POST with ${isWebPage(there) ? 'a web page' : `HTTP ${there.status}`}. Look for the right one in the server's documentation or settings.`
+            : `Register the URL the server really answers on (${target.toString()}), not one that redirects to it.`,
         hosts: ALL_HOSTS,
         docs: [DOCS.claudeTroubleshooting],
         evidence,
@@ -440,17 +522,20 @@ async function stepReach(c: Ctx): Promise<Finding> {
         evidence,
       };
     }
+    const { endpoint } = await lookAround(c, evidence, target);
     return {
       step,
       status: 'fail',
       cause: 'url-redirect',
-      summary: `The URL answers POST with a redirect (${r.status}) to ${loc}.`,
+      endpoint,
+      summary: `The URL answers POST with a redirect (${r.status}) to ${loc}.${endpoint ? ` An MCP server answers at ${endpoint}.` : ''}`,
       why: 'A 301, 302 or 303 lets clients turn the POST into a GET and drop its body, so the MCP request never arrives.',
-      fix: 'Register the final URL (watch for a missing or extra trailing slash), or use 307/308 if you must redirect.',
+      fix: endpoint ? rightAddress(c, endpoint).fix : 'Register the final URL (watch for a missing or extra trailing slash), or use 307/308 if you must redirect.',
       hosts: ALL_HOSTS,
       evidence,
     };
   }
+  if (asleep) return asleep;
   if (c.host.id === 'claude' && u.hostname.endsWith('.trycloudflare.com')) {
     return {
       step,
@@ -470,6 +555,39 @@ async function stepReach(c: Ctx): Promise<Finding> {
     step,
     status: 'pass',
     summary: `Reachable (${u.protocol === 'https:' ? 'TLS valid, ' : ''}HTTP ${r.status} in ${r.ms} ms).`,
+    evidence,
+  };
+}
+
+/** Still no use after the long wait. `gateway` is the error that something in front of the server gave. */
+function neverAwake(c: Ctx, step: StepId, ms: number, gateway: number | undefined, evidence: string[]): Finding {
+  const s = Math.round(ms / 1000);
+  return {
+    step,
+    status: 'fail',
+    cause: 'unreachable',
+    summary: gateway ? `The MCP server does not answer. After ${s} s, the gateway in front of it gave up with HTTP ${gateway}.` : `The server is too slow: its first answer took ${s} s, and the next request got none within ${c.timeoutMs / 1000} s.`,
+    why: gateway ? 'The name and the certificate work, but the app behind them is stopped, crashed or listening on another port.' : `${c.host.short} gives up long before that.`,
+    fix: gateway ? "Look at the app's log at your hosting provider, and check that it is running and listens on the port the provider expects." : 'Find out what the server waits for. Its log, or the metrics of your hosting provider, show whether it is out of memory or CPU.',
+    hosts: ALL_HOSTS,
+    docs: [DOCS.claudeTroubleshooting],
+    evidence,
+  };
+}
+
+/** The first request timed out, and the next ones were answered. */
+function slowStart(c: Ctx, step: StepId, ms: number, evidence: string[]): Finding {
+  const wait = c.host.oauthTimeoutMs;
+  return {
+    step,
+    status: 'warn',
+    cause: 'asleep',
+    summary: `The server took ${Math.round(ms / 1000)} s to answer the first request${wait && ms > wait ? `, and ${c.host.short} waits only ${wait / 1000} s for the documents it asks for when you connect` : ''}. After that it answered.`,
+    why: `This is how a server looks that was asleep: free hosting plans stop a server that nobody uses, and start it again at the next request. ${c.host.short} may give up before it is awake. The steps below were tested with the server awake.`,
+    fix: 'Use a plan that keeps the server running, or have something request it every few minutes. For now, open the address in a browser, wait until it answers, and connect right after.',
+    hosts: ALL_HOSTS,
+    sources: src('asleep'),
+    docs: c.host.id === 'claude' ? [DOCS.claudeAuth] : undefined,
     evidence,
   };
 }
@@ -551,16 +669,27 @@ async function stepFirewall(c: Ctx): Promise<Finding> {
       timeoutMs: c.timeoutMs,
       rpcId: t.method === 'POST' ? fwId : undefined,
     };
-    const neutral = await request(t.url, { ...opts, userAgent: NEUTRAL_UA });
+    const path = new URL(t.url).pathname;
+    let neutral = await steady(c, `${t.method} ${path}`, () => request(t.url, { ...opts, userAgent: NEUTRAL_UA }));
     evidence.push(`${t.label} as "${NEUTRAL_UA}": ${describe(neutral)}`);
     for (const ua of t.uas) {
-      const host = await request(t.url, { ...opts, userAgent: ua });
+      let host = await steady(c, `${t.method} ${path}`, () => request(t.url, { ...opts, userAgent: ua }));
       evidence.push(`${t.label} as "${ua}": ${describe(host)}`);
       noteHeaders(c, host);
       const vendor = botChallenge(host);
       if (vendor) return challenged(c, step, t.label, host, vendor, evidence);
-      const differs = neutral.ok && host.ok && neutral.status !== host.status;
-      if ((looksBlocked(host) && !looksBlocked(neutral)) || (differs && host.status >= 400 && neutral.status < 500 && host.status !== 401)) {
+      // Not when the neutral one is blocked: then the host is let further in, not less.
+      const differs = () => !looksBlocked(neutral) && (looksBlocked(host) || (neutral.ok && host.ok && neutral.status !== host.status && host.status >= 400 && neutral.status < 500 && host.status !== 401));
+      if (differs()) {
+        // One odd answer can be a deploy or a busy server. A rule gives the same one again.
+        const [once, usual] = [host.status, neutral.status];
+        await pause(500);
+        host = await request(t.url, { ...opts, userAgent: ua });
+        neutral = await request(t.url, { ...opts, userAgent: NEUTRAL_UA });
+        evidence.push(`Again: ${host.ok ? host.status : host.error?.code} as "${ua}", ${neutral.ok ? neutral.status : neutral.error?.code} as "${NEUTRAL_UA}"`);
+        if (t.method === 'POST' && host.status === usual) c.flaky.push(`${t.method} ${path} (HTTP ${once})`);
+      }
+      if (differs()) {
         return {
           step,
           status: 'fail',
@@ -644,7 +773,7 @@ function namedVersions(m: RpcMessage | undefined): string[] {
 
 async function sendInitialize(c: Ctx, evidence: string[], agent?: Agent, note = ''): Promise<{ r: HttpResult; rpc?: RpcMessage; good: boolean }> {
   const id = rpcSeq++;
-  const r = await request(c.url.toString(), {
+  const o: ReqOptions = {
     method: 'POST',
     headers: authHeaders(c),
     body: initializeBody(id, c.host.protocolVersion, c.host.clientInfo),
@@ -652,7 +781,9 @@ async function sendInitialize(c: Ctx, evidence: string[], agent?: Agent, note = 
     timeoutMs: c.timeoutMs,
     rpcId: id,
     agent,
-  });
+  };
+  // On a shared connection the first answer is what counts, and open() asks again on a new one.
+  const r = agent ? await send(c, o) : await steady(c, 'POST initialize', () => send(c, o));
   evidence.push(`POST initialize (${c.host.protocolVersion})${note}: ${describe(r)}`);
   const rpc = r.ok ? rpcFromResponse(r, id) : undefined;
   return { r, rpc, good: r.status === 401 || (r.status === 200 && !!rpc?.result) };
@@ -664,6 +795,68 @@ const refusesOldVersions = (m: RpcMessage | undefined): boolean => m?.error?.cod
 /** Open the connection the way the host does, and leave `c` on the protocol the host ends up with. */
 async function open(c: Ctx, step: StepId): Promise<Opened> {
   const evidence: string[] = [];
+  if (c.usesSse) return (await openOverSse(c, step, evidence))!;
+  const opened = await openStreamable(c, step, evidence);
+  const { r, rpc, finding } = opened;
+  const refused = isWebPage(r) || [400, 404, 405].includes(r.status);
+  if (finding?.status === 'fail' || rpc || !refused || botChallenge(r) || !takesSse(c)) return opened;
+  return (await openOverSse(c, step, evidence)) ?? opened;
+}
+
+/** Would the host use the old transport at this address, if the new one gets no answer? */
+function takesSse(c: Ctx): boolean {
+  const { legacySse } = c.host;
+  return legacySse === 'yes' || legacySse === 'fallback' || (legacySse === 'by-url-suffix' && c.url.pathname.endsWith('/sse'));
+}
+
+/** Open the old HTTP+SSE transport (2024-11-05). Undefined if nothing here speaks it. */
+async function openOverSse(c: Ctx, step: StepId, evidence: string[]): Promise<Opened | undefined> {
+  const known = c.usesSse;
+  const { stream, r, url } = await openSse(c.url, { headers: c.accessToken ? { authorization: `Bearer ${c.accessToken}` } : {}, userAgent: c.host.mcpUserAgent, timeoutMs: c.timeoutMs });
+  evidence.push(`GET ${url.pathname} (Accept: text/event-stream): ${describe(r)}`);
+  if (!stream) {
+    // Claude goes by the address, so there a plain 401 is enough. Elsewhere it has to look like MCP.
+    const signIn = r.status === 401 && (c.host.legacySse === 'by-url-suffix' || /^bearer/i.test(r.headers.get('www-authenticate') ?? ''));
+    c.usesSse = known || signIn;
+    return c.usesSse ? { r, evidence } : undefined;
+  }
+  c.usesSse = true;
+  const { endpoint } = stream;
+  if (endpoint.origin !== stream.url.origin) {
+    stream.close();
+    return { r, evidence, finding: strayEndpoint(c, step, `The event stream opens, but it tells ${c.host.short} to send its messages to another address: ${endpoint.origin}${endpoint.pathname}.`, evidence) };
+  }
+  c.sse = stream;
+  const sent = await sendInitialize(c, evidence, undefined, ` to ${endpoint.pathname}`);
+  if (sent.good) return { ...sent, evidence };
+  closeStream(c);
+  if (c.accessToken) return { ...sent, evidence }; // the initialize step says what it means after sign-in
+  return { ...sent, evidence, finding: strayEndpoint(c, step, `The event stream opens, but initialize gets no usable answer. It was sent to ${endpoint.pathname}, as the stream says: ${describe(sent.r)}.`, evidence) };
+}
+
+function closeStream(c: Ctx): void {
+  c.sse?.close();
+  c.sse = undefined;
+}
+
+/** Reached the stream, but not the address for messages. */
+function strayEndpoint(c: Ctx, step: StepId, summary: string, evidence: string[]): Finding {
+  return {
+    step,
+    status: 'fail',
+    cause: 'sse-endpoint',
+    summary,
+    why: 'With the old HTTP+SSE transport, the first event on the stream names the address for all messages. The official SDKs refuse one on another origin, and one that a proxy does not pass on gets no answer. The server then sees streams that open and close, and no message.',
+    fix: `Make the server name an address on ${c.url.origin}, such as /messages. Behind a proxy this is usually a setting for the public address or the path prefix (supergateway: --baseUrl). Pass that path on to the server too, without a sign-in page in front. Better: move to Streamable HTTP.`,
+    hosts: [c.host.id],
+    sources: src('legacySse'),
+    docs: [DOCS.specOldTransport],
+    inferred: c.host.id === 'claude',
+    evidence,
+  };
+}
+
+async function openStreamable(c: Ctx, step: StepId, evidence: string[]): Promise<Opened> {
   const { first, modernOnly } = c.host.opens;
   if (first === 'initialize') {
     const old = await sendInitialize(c, evidence);
@@ -841,6 +1034,22 @@ async function stepTransport(c: Ctx): Promise<Finding> {
   c.openingWarned = !!finding;
   const vendor = botChallenge(r);
   if (vendor) return challenged(c, step, 'POST initialize', r, vendor, evidence);
+  if (c.usesSse) {
+    c.authRequired = r.status === 401;
+    if (c.authRequired) c.wwwAuth = parseWwwAuthenticate(r.headers.get('www-authenticate'));
+    else useLegacy(c, r, rpc!.result!);
+    return {
+      step,
+      status: 'warn',
+      cause: 'legacy-sse',
+      summary: `Legacy HTTP+SSE server (2024-11-05 transport)${c.authRequired ? '; it asks for sign-in (401)' : ''}. ${c.host.short} still uses that transport${c.host.legacySse === 'by-url-suffix' ? ' when the URL ends in /sse' : ''}, but it is deprecated.`,
+      why: 'Newer hosts, such as ChatGPT and Codex, cannot connect to it. The steps below use the old transport, as this host does.',
+      fix: 'Move to Streamable HTTP when you can.',
+      hosts: ['chatgpt', 'codex'],
+      docs: c.host.id === 'claude' ? [DOCS.claudeAddUnlisted] : c.host.id === 'claude-code' ? [DOCS.claudeCodeMcp] : c.host.docs,
+      evidence,
+    };
+  }
   if (r.status === 401) {
     c.authRequired = true;
     c.wwwAuth = parseWwwAuthenticate(r.headers.get('www-authenticate'));
@@ -877,7 +1086,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
-  const webPage = r.status === 200 && !r.bodyTimedOut && r.contentType.includes('text/html');
+  const webPage = isWebPage(r);
   if (r.status === 200 && !webPage) {
     const msg = rpc;
     if (msg?.result) {
@@ -900,50 +1109,27 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
-  if (webPage || r.status === 404 || r.status === 405 || r.status === 400) {
-    const g = await request(c.url.toString(), {
-      headers: { accept: 'text/event-stream' },
-      userAgent: c.host.mcpUserAgent,
-      timeoutMs: c.timeoutMs,
-      peekMs: 1500,
-    });
+  const nothingHere = webPage || r.status === 404 || r.status === 405;
+  if ((nothingHere || r.status === 400) && !takesSse(c)) {
+    const g = await steady(c, `GET ${c.url.pathname}`, () => request(c.url.toString(), { headers: { accept: 'text/event-stream' }, userAgent: c.host.mcpUserAgent, timeoutMs: c.timeoutMs, peekMs: 1500 }));
     evidence.push(`GET (Accept: text/event-stream): ${describe(g)}`);
-    if (g.status === 401 && c.host.legacySse === 'by-url-suffix' && c.url.pathname.endsWith('/sse')) {
-      return {
-        step,
-        status: 'stop',
-        summary: 'Legacy HTTP+SSE server (2024-11-05 transport) that asks for sign-in. This host picks that transport because the URL ends in /sse, but it is deprecated; later checks are not implemented for it.',
-        fix: 'Move to Streamable HTTP when you can.',
-        hosts: [c.host.id],
-        docs: [DOCS.claudeAddUnlisted],
-        evidence,
-      };
-    }
     if (g.contentType.includes('text/event-stream') && parseSse(g.text).some((e) => e.event === 'endpoint')) {
       const bySuffix = c.host.legacySse === 'by-url-suffix';
-      const suffix = c.url.pathname.endsWith('/sse');
-      if ((c.host.legacySse === 'yes' || c.host.legacySse === 'fallback') || (bySuffix && suffix)) {
-        return {
-          step,
-          status: 'stop',
-          summary: 'Legacy HTTP+SSE server (2024-11-05 transport). This host still accepts it, but it is deprecated; later checks are not implemented for this transport.',
-          fix: 'Move to Streamable HTTP when you can.',
-          hosts: [c.host.id],
-          docs: c.host.docs,
-          evidence,
-        };
-      }
+      const { endpoint } = await lookAround(c, evidence);
       return {
         step,
         status: 'fail',
         cause: 'legacy-sse',
-        summary: 'This is a legacy HTTP+SSE server (2024-11-05 transport), and the host will speak Streamable HTTP to this URL.',
+        endpoint,
+        summary: `This is a legacy HTTP+SSE server (2024-11-05 transport), and the host will speak Streamable HTTP to this URL.${endpoint ? ` An MCP server that ${c.host.short} can use answers at ${endpoint}.` : ''}`,
         why: bySuffix
           ? 'Claude picks the old SSE transport only when the URL ends in /sse. For any other URL it POSTs to the endpoint, gets 404/405, and reports a generic failure, often "Couldn\'t register with … sign-in service".'
           : `${c.host.short} supports only Streamable HTTP.`,
-        fix: bySuffix
-          ? 'Serve Streamable HTTP (one POST endpoint answering JSON or SSE). As a stopgap for Claude, enter the URL ending in /sse.'
-          : 'Serve Streamable HTTP (one POST endpoint answering JSON or SSE).',
+        fix: endpoint
+          ? rightAddress(c, endpoint).fix
+          : bySuffix
+            ? 'Serve Streamable HTTP (one POST endpoint answering JSON or SSE). As a stopgap for Claude, serve the stream at an address ending in /sse and enter that.'
+            : 'Serve Streamable HTTP (one POST endpoint answering JSON or SSE).',
         hosts: [c.host.id],
         sources: src('legacySse'),
         docs: [bySuffix ? DOCS.claudeAddUnlisted : DOCS.chatgptServer, DOCS.specTransport],
@@ -962,6 +1148,20 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       hosts: ALL_HOSTS,
       sources: src('wafClaudeUser'),
       docs: [DOCS.claudeTroubleshooting],
+      evidence,
+    };
+  }
+  const { endpoint } = nothingHere ? await lookAround(c, evidence) : {};
+  if (endpoint) {
+    return {
+      step,
+      status: 'fail',
+      cause: 'not-mcp',
+      ...rightAddress(c, endpoint),
+      summary: `${c.url.toString()} is not an MCP endpoint (it answers POST with ${webPage ? 'a web page' : `HTTP ${r.status}`}), but an MCP server answers at ${endpoint}.`,
+      hosts: ALL_HOSTS,
+      sources: src('wrongPath'),
+      docs: [DOCS.specTransport],
       evidence,
     };
   }
@@ -1183,7 +1383,7 @@ async function stepResource(c: Ctx): Promise<Finding> {
 /** GET a JSON document with the host's OAuth user agent; name a user-agent block if that is what failed. */
 async function getJson(c: Ctx, u: string, step: StepId = 'auth.server'): Promise<{ r: HttpResult; j?: Record<string, unknown>; blocked?: Finding }> {
   const opts = { headers: { accept: 'application/json' }, timeoutMs: c.timeoutMs, maxBody: MAX_METADATA };
-  const r = await request(u, { ...opts, userAgent: c.host.oauthUserAgent });
+  const r = await steady(c, `GET ${u}`, () => request(u, { ...opts, userAgent: c.host.oauthUserAgent }));
   const vendor = botChallenge(r);
   if (vendor) return { r, blocked: challenged(c, step, `GET ${u}`, r, vendor, [`GET ${u}: ${describe(r)}`]) };
   const j = r.status === 200 ? tryJson(r.text) : undefined;
@@ -2148,14 +2348,16 @@ async function stepInitialize(c: Ctx): Promise<Finding> {
 async function call(c: Ctx, method: string): Promise<{ r: HttpResult; msg?: RpcMessage }> {
   const id = rpcSeq++;
   const modern = c.modern ? modernRequest(id, method, c.host.clientInfo) : undefined;
-  const r = await request(c.url.toString(), {
+  const o: ReqOptions = {
     method: 'POST',
     headers: { ...authHeaders(c), ...modern?.headers },
     body: modern?.body ?? JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
     userAgent: c.host.mcpUserAgent,
     timeoutMs: c.timeoutMs,
     rpcId: id,
-  });
+  };
+  // Every method the check calls only reads.
+  const r = await steady(c, `POST ${method}`, () => send(c, o));
   return { r, msg: rpcFromResponse(r, id) };
 }
 
@@ -2190,7 +2392,7 @@ async function listTools(c: Ctx): Promise<Finding> {
   const opening = c.modern ? 'server/discover' : 'initialize';
   let n: HttpResult | undefined;
   if (!c.modern) {
-    n = await request(c.url.toString(), {
+    n = await send(c, {
       method: 'POST',
       headers: authHeaders(c),
       body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
@@ -2207,6 +2409,7 @@ async function listTools(c: Ctx): Promise<Finding> {
     c.wwwAuth = parseWwwAuthenticate(r.headers.get('www-authenticate'));
     c.initResult = c.sessionId = c.negotiatedVersion = c.legacy = undefined;
     c.modern = false;
+    closeStream(c);
     return { step, status: 'skip', summary: 'Asks for sign-in (401).', evidence };
   }
   if (!r.ok) {
@@ -2347,6 +2550,9 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     client: opts.client,
     scrub: scrubber(opts.client),
     cloud: opts.cloud,
+    wakeMs: opts.wakeMs ?? Math.max(45_000, opts.timeoutMs ?? 0),
+    retries: 3,
+    flaky: [],
     issued: [],
     headers: {},
     notes: [],
@@ -2402,7 +2608,7 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     if (id === 'tools.list' && c.authRequired && !c.accessToken) {
       const at = findings.findIndex((x) => x.step === 'transport');
       findings.splice(at + 1);
-      findings[at] = { ...findings[at], summary: 'Streamable HTTP endpoint; the opening is open to everyone, and it asks for sign-in at tools/list (401).', docs: [DOCS.claudeLazyAuth], evidence: [...(findings[at].evidence ?? []), ...(f.evidence ?? [])] };
+      findings[at] = { ...findings[at], summary: c.usesSse ? `${findings[at].summary} It asks for sign-in at tools/list (401).` : 'Streamable HTTP endpoint; the opening is open to everyone, and it asks for sign-in at tools/list (401).', docs: [DOCS.claudeLazyAuth], evidence: [...(findings[at].evidence ?? []), ...(f.evidence ?? [])] };
       opts.onFinding?.(findings[at]);
       i = steps.findIndex(([s]) => s === 'auth.challenge') - 1;
       continue;
@@ -2422,7 +2628,9 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
       break;
     }
   }
+  closeStream(c);
   await revokeIssued(c);
+  if (c.flaky.length) c.notes.push(`Some requests worked only the second time: ${c.flaky.join(', ')}. The result uses the second answer. If this happens often, ${host.short} will sometimes fail to connect.`);
   if (c.clientMode === 'manual') typedClientNotes(c, findings);
   return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes.map(c.scrub), facts: { headers: c.headers, issuer: typeof c.as?.issuer === 'string' ? c.as.issuer : undefined, redirectUri: c.callback?.shown } };
 }

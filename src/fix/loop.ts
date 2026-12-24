@@ -10,7 +10,7 @@ import type { Stack } from './stack.ts';
 export interface FixOptions {
   url: string;
   host: HostId;
-  check(login: boolean): Promise<Report>;
+  check(login: boolean, url: string): Promise<Report>;
   stack(report: Report): Promise<Stack>;
   write(text: string): void;
   /** Ask the person at the terminal. Leave out when there is none. */
@@ -68,6 +68,7 @@ After it is live, this command checks it: npx mcp-connect-check ${redactText(r.u
 export async function fixLoop(o: FixOptions): Promise<number> {
   const name = HOSTS[o.host].short;
   let login = false;
+  let url = o.url;
   let before: Finding | undefined;
   const warnings = async (r: Report) => {
     const stack = await o.stack(r);
@@ -76,15 +77,15 @@ export async function fixLoop(o: FixOptions): Promise<number> {
     }
   };
   for (;;) {
-    o.write(`\nChecking ${o.url} as ${name} …\n`);
-    const r = await o.check(login);
+    o.write(`\nChecking ${url} as ${name} …\n`);
+    const r = await o.check(login, url);
     const last = r.findings.at(-1)!;
 
     if (r.verdict === 'pass') {
       if (before) o.write(`\nFixed: ${before.summary}\n`);
-      o.write(`\n${name} can connect. Every step worked, up to listing the tools.\n`);
+      o.write(`\n${name} can connect. Every step worked, up to listing the tools.\n${url === o.url ? '' : `Enter this address in ${name}: ${url}\n`}`);
       await warnings(r);
-      o.write(`\nIf ${name} still refuses, find out which side stops:\n  npx mcp-connect-check relay ${o.url}\n`);
+      o.write(`\nIf ${name} still refuses, find out which side stops:\n  npx mcp-connect-check relay ${url}\n`);
       return 0;
     }
 
@@ -110,13 +111,18 @@ export async function fixLoop(o: FixOptions): Promise<number> {
     if (same) o.write('\nStill the same problem. Is the change saved, deployed and running at this address? Settings on a CDN or firewall can take a minute.\n');
     if (!same || before!.summary !== last.summary) o.write(problem(last, recipes));
     before = last;
-    if (last.status === 'need') o.write(`When you have the client ID, test it (set ${SECRET_ENV} first if it has a secret):\n\n  npx mcp-connect-check fix ${o.url}${o.host === 'claude' ? '' : ` --host ${o.host}`} --client-id <id>\n\n`);
+    if (last.status === 'need') o.write(`When you have the client ID, test it (set ${SECRET_ENV} first if it has a secret):\n\n  npx mcp-connect-check fix ${url}${o.host === 'claude' ? '' : ` --host ${o.host}`} --client-id <id>\n\n`);
     if (!o.ask) return 1;
 
     // A client is created by a person at the sign-in server: there is no code to change.
     const forAgent = last.status !== 'need';
-    const a = (await o.ask(`[Enter] check again   ${o.agent && forAgent ? '[a] let Claude Code fix it in this folder   ' : ''}${forAgent ? '[p] show a prompt for a coding agent   ' : ''}[q] quit: `)).trim().toLowerCase();
+    const a = (await o.ask(`${last.endpoint ? `[u] go on with ${last.endpoint}\n` : ''}[Enter] check again   ${o.agent && forAgent ? '[a] let Claude Code fix it in this folder   ' : ''}${forAgent ? '[p] show a prompt for a coding agent   ' : ''}[q] quit: `)).trim().toLowerCase();
     if (a.startsWith('q')) return 1;
+    if (a.startsWith('u') && last.endpoint) {
+      url = last.endpoint;
+      before = undefined;
+      continue;
+    }
     if (!forAgent) continue;
     if (a.startsWith('a') && o.agent) await o.agent(agentPrompt(r, recipes));
     else if (a.startsWith('p')) {

@@ -18,7 +18,7 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'a port other than 443': { text: 'The address has a port number in it, such as :8443. Claude cannot use those, although a browser can.', finds: ['port'] },
   'server down, asleep or failing TLS': {
     text: 'The server did not answer at that moment. It was down, asleep on a free hosting plan, or its secure connection failed.',
-    finds: ['dns', 'tls', 'unreachable'],
+    finds: ['dns', 'tls', 'unreachable', 'asleep'],
   },
   'firewall or web host blocks Claude': { text: 'A firewall, or your web host, turns Claude away before it gets to your site.', finds: ['ua-blocked', 'bot-challenge', 'blocked', 'cloud-blocked'] },
   'wrong saved token': { text: 'You entered a token or key for the connector, and the server does not accept it. A copying mistake is enough.', finds: [] },
@@ -32,12 +32,12 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'trycloudflare.com address': { text: 'The server has a temporary trycloudflare.com address. The connection often breaks off after sign-in with those.', finds: ['quick-tunnel'] },
   'your account has no access': { text: 'Your account on that service is not allowed to use it with Claude.', finds: [] },
   'registration refused or rate limited': { text: 'The sign-in service does not accept Claude as a new app, or got too many requests.', finds: ['no-registration', 'needs-client-id'] },
-  'address is not the MCP endpoint': { text: 'The address is not the exact address of the MCP server. Often its last part is missing, such as /mcp.', finds: ['not-mcp', 'legacy-sse'] },
+  'address is not the MCP endpoint': { text: 'The address is not the exact address of the MCP server. Often its last part is missing, such as /mcp.', finds: ['not-mcp', 'legacy-sse', 'url-redirect'] },
   'sign-in documents missing or wrong': {
     text: 'The information about how to sign in is missing, or belongs to another address than the one you entered.',
     finds: ['no-challenge', 'resource-metadata', 'resource-mismatch', 'server-metadata', 'issuer-mismatch'],
   },
-  'server not reachable': { text: 'Claude could not connect to the server at all.', finds: ['dns', 'tls', 'unreachable', 'port', 'cloud-blocked'] },
+  'server not reachable': { text: 'Claude could not connect to the server at all.', finds: ['dns', 'tls', 'unreachable', 'asleep', 'port', 'cloud-blocked'] },
   'firewall blocks Claude': { text: 'A firewall, or your web host, turns Claude away.', finds: ['ua-blocked', 'bot-challenge', 'blocked', 'cloud-blocked'] },
   'an admin has to allow Claude': { text: 'An administrator of that service has to allow Claude, or you, first.', finds: [] },
   'issuer does not match its address': { text: 'The sign-in service gives another name for itself than the one your server uses for it.', finds: ['issuer-mismatch', 'server-metadata'] },

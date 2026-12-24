@@ -335,6 +335,16 @@ test('every cause the page can find has plain words, who has to act, and what to
   }
 });
 
+test('when the MCP server was found elsewhere, the page gives that address to enter', () => {
+  const endpoint = 'https://site.example/api/mcp';
+  for (const cause of ['not-mcp', 'url-redirect', 'legacy-sse'] as const) {
+    const a = view(report({ cause, endpoint, fix: `Enter ${endpoint}` })).problem!;
+    assert.equal(a.enter, endpoint, cause);
+    assert.match(a.who, /yourself/);
+  }
+  assert.equal(view(report({ cause: 'url-redirect', summary: 'The URL answers POST with a redirect (302) to /login.', fix: 'x' })).problem!.enter, undefined, 'the check tried that one');
+});
+
 test('on WordPress the advice names WordPress, and a closed site is not blamed on the plugin', () => {
   const url = 'https://site.example/wp-json/mcp/v1/server';
   const wp = (f: Partial<Finding>) => view(report(f, { url })).problem!;

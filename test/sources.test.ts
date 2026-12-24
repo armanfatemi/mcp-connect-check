@@ -23,8 +23,8 @@ test('every source is a GitHub issue URL with a confirmation date', () => {
 });
 
 test('failures cite only confirmed sources, and every failing fixture cites at least one', async () => {
-  for (const fx of FIXTURES.filter((f) => f.expectFail)) {
-    const probe = await startProbe({ faults: fx.faults, auth: fx.auth ?? true });
+  await Promise.all(FIXTURES.filter((f) => f.expectFail).map(async (fx) => {
+    const probe = await startProbe({ faults: fx.faults, auth: fx.auth ?? true, mcpPath: fx.mcpPath });
     try {
       const report = await runCheck(fx.enterBareOrigin ? probe.base : probe.url, { host: fx.host, allowLocal: true, timeoutMs: 1500 });
       for (const f of report.findings) for (const u of f.sources ?? []) assert.ok(known.has(u), `${fx.name}: unconfirmed source ${u}`);
@@ -35,5 +35,5 @@ test('failures cite only confirmed sources, and every failing fixture cites at l
     } finally {
       await probe.close();
     }
-  }
+  }));
 });

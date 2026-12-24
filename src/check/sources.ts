@@ -74,6 +74,16 @@ export const SOURCES = {
     'https://github.com/anthropics/claude-ai-mcp/issues/981',
     'Legacy SSE server: Claude opens the stream, closes it, never posts the handshake.',
   ),
+  wrongPath: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/426',
+    '"Couldn\'t register": the address was entered without /mcp and answered 404. Found by a collaborator in the trace.',
+    '2026-12-24',
+  ),
+  asleep: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/475',
+    '"Couldn\'t reach the MCP server": a free Render instance was asleep and did not answer in time. Found by a collaborator in the trace.',
+    '2026-12-24',
+  ),
   capabilityNotHonoured: S(
     'https://github.com/tableau/tableau-mcp/issues/1326',
     'Server advertises prompts but prompts/list returns -32601; the client marks the whole server as failed.',
@@ -244,6 +254,7 @@ export const DOCS = {
   quickTunnels: 'https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/',
   specAuth: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization',
   specTransport: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/transports',
+  specOldTransport: 'https://modelcontextprotocol.io/specification/2024-11-05/basic/transports',
   specModernTransport: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http',
   specVersioning: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning',
   rfc9728: 'https://www.rfc-editor.org/rfc/rfc9728',

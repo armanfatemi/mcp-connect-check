@@ -68,7 +68,7 @@ export const ERRORS: KnownError[] = [
       },
       {
         short: 'server down, asleep or failing TLS',
-        text: 'The server did not answer Claude at that moment: it was asleep on a free hosting plan, DNS was down, or the TLS connection was reset.',
+        text: 'The server did not answer Claude at that moment: it was asleep on a free hosting plan, DNS was down, or the TLS connection was reset. The check waits up to 45 seconds for a sleeping server and says how long it took.',
         confirmed: ['claude-ai-mcp#449', 'claude-ai-mcp#475', 'claude-ai-mcp#953'],
       },
       {
@@ -202,7 +202,7 @@ export const ERRORS: KnownError[] = [
       },
       {
         short: 'address is not the MCP endpoint',
-        text: 'The address is not an MCP endpoint: the path (often /mcp) is missing, or it is an ordinary web page. Such a server may need no sign-in at all.',
+        text: 'The address is not an MCP endpoint: the path (often /mcp) is missing, or it is an ordinary web page. Such a server may need no sign-in at all. The check looks for the right address on the same site and names it if it finds one.',
         confirmed: ['claude-ai-mcp#402', 'claude-ai-mcp#425', 'claude-ai-mcp#426', 'claude-ai-mcp#489', 'claude-ai-mcp#1017'],
       },
       {

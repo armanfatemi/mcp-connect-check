@@ -294,16 +294,13 @@ export const FIXTURES: Fixture[] = [
     source: '-',
   },
   { name: 'the URL is a web page', faults: ['webPage'], host: 'claude', expectFail: 'transport', expectText: /web page/, source: '-' },
-  {
-    name: 'legacy SSE server behind sign-in, URL ending in /sse',
-    faults: ['sseBehindSignIn'],
-    mcpPath: '/sse',
-    host: 'claude',
-    expectFail: null,
-    expectStop: 'transport',
-    expectText: /Legacy HTTP\+SSE/,
-    source: 'https://claude.com/docs/connectors/custom/add-unlisted',
-  },
+  // The old transport, which some hosts still use (DECISIONS.md, entry 37).
+  { name: 'legacy SSE server behind sign-in, URL ending in /sse', faults: ['sseBehindSignIn'], mcpPath: '/sse', host: 'claude', expectFail: null, expectWarn: ['transport', 'auth.challenge'], source: 'https://claude.com/docs/connectors/custom/add-unlisted' },
+  ...(['claude', 'claude-code', 'cursor', 'vscode'] as const).map((host): Fixture => ({ name: 'legacy SSE server, URL ending in /sse', faults: ['legacySseOnly'], auth: false, mcpPath: '/sse', host, expectFail: null, expectWarn: ['transport'], expectText: /still uses that transport/, source: 'https://claude.com/docs/connectors/custom/add-unlisted' })),
+  { name: 'legacy SSE server, URL ending in /sse', faults: ['legacySseOnly'], auth: false, mcpPath: '/sse', host: 'chatgpt', expectFail: 'transport', expectText: /legacy HTTP\+SSE/, source: 'https://developers.openai.com/plugins/build/mcp-server' },
+  { name: 'legacy SSE server that names an internal address', faults: ['legacySseOnly', 'sseEndpointElsewhere'], auth: false, mcpPath: '/sse', host: 'claude', expectFail: 'transport', expectText: /another address: http:\/\/app\.internal/, source: 'https://github.com/anthropics/claude-ai-mcp/issues/981' },
+  { name: 'legacy SSE server whose messages a proxy drops', faults: ['legacySseOnly', 'sseMessagesBlocked'], auth: false, mcpPath: '/sse', host: 'claude', expectFail: 'transport', expectText: /no usable answer.*\/messages/, source: 'https://github.com/anthropics/claude-ai-mcp/issues/981' },
+  { name: 'legacy SSE server whose tools/list never answers', faults: ['legacySseOnly', 'toolsListHangs'], auth: false, mcpPath: '/sse', host: 'claude', expectFail: 'tools.list', source: 'https://github.com/anthropics/claude-ai-mcp/issues/1214' },
   {
     name: 'resources/templates/list answers 401 with a plain JSON error',
     faults: ['resourceTemplatesUnauthorized'],

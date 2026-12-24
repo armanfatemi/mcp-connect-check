@@ -98,7 +98,7 @@ async function runFix(entered: string | undefined, host: HostId, timeoutMs: numb
   return fixLoop({
     url,
     host,
-    check: (login) => runCheck(url, { host, timeoutMs, allowLocal, client, login: login ? terminalLogin() : undefined }),
+    check: (login, at) => runCheck(at, { host, timeoutMs, allowLocal, client, login: login ? terminalLogin() : undefined }),
     stack: (r) => detectStack(r, process.cwd()),
     write: (s) => void process.stdout.write(s),
     ask: tty ? ask : undefined,
@@ -227,6 +227,8 @@ async function main(argv: string[]): Promise<number> {
       await runCheck(positionals[0], {
         host,
         timeoutMs: Number(values.timeout),
+        // With several hosts, wait for a sleeping server once.
+        wakeMs: reports.some((r) => r.failedStep === 'reach') ? Number(values.timeout) : undefined,
         allowLocal: values['allow-local'],
         noRegister: values['no-register'],
         client,
