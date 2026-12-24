@@ -1,11 +1,12 @@
 // Check mode: walk the connect sequence a host performs, in order, and stop
 // at the first step that fails.
 import { createHash, randomBytes } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
 import net from 'node:net';
 import { ANTHROPIC_EGRESS, HOSTS, callbackFor, codexAcceptsEndpoints, loopbackVariants, type Callback, type HostId, type HostProfile } from '../hosts.ts';
+import { NO_PUBLIC_ADDRESS } from './guard.ts';
 import {
   BROWSER_UA,
+  MAX_METADATA,
   MCP_POST_HEADERS,
   NEUTRAL_UA,
   botChallenge,
@@ -14,6 +15,7 @@ import {
   parseSse,
   parseWwwAuthenticate,
   request,
+  resolveName,
   rpcFromResponse,
   tryJson,
   type ChallengeVendor,
@@ -279,15 +281,17 @@ async function stepReach(c: Ctx): Promise<Finding> {
     let timer: NodeJS.Timeout | undefined;
     try {
       addrs = await Promise.race([
-        lookup(u.hostname, { all: true }),
+        resolveName(u.hostname),
         new Promise<never>((_, rej) => (timer = setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'ETIMEOUT' })), c.timeoutMs))),
       ]);
     } catch (e) {
+      const code = (e as { code?: string }).code;
       return {
         step,
         status: 'fail',
         cause: 'dns',
-        summary: `DNS lookup for ${u.hostname} failed (${(e as { code?: string }).code ?? e}).`,
+        summary: code === NO_PUBLIC_ADDRESS ? `No public address was found for ${u.hostname}.` : `DNS lookup for ${u.hostname} failed (${code ?? e}).`,
+        why: code === NO_PUBLIC_ADDRESS ? 'The name does not exist, its DNS server did not answer in time, or it leads to a private address or one in the same network as this page.' : undefined,
         fix: 'Publish a public A record for the hostname.',
         hosts: ALL_HOSTS,
         docs: [DOCS.claudeTroubleshooting],
@@ -894,7 +898,7 @@ async function stepResource(c: Ctx): Promise<Finding> {
 
 /** GET a JSON document with the host's OAuth user agent; name a user-agent block if that is what failed. */
 async function getJson(c: Ctx, u: string, step: StepId = 'auth.server'): Promise<{ r: HttpResult; j?: Record<string, unknown>; blocked?: Finding }> {
-  const opts = { headers: { accept: 'application/json' }, timeoutMs: c.timeoutMs };
+  const opts = { headers: { accept: 'application/json' }, timeoutMs: c.timeoutMs, maxBody: MAX_METADATA };
   const r = await request(u, { ...opts, userAgent: c.host.oauthUserAgent });
   const vendor = botChallenge(r);
   if (vendor) return { r, blocked: challenged(c, step, `GET ${u}`, r, vendor, [`GET ${u}: ${describe(r)}`]) };

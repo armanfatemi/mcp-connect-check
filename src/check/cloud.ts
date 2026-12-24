@@ -10,6 +10,8 @@ export interface CloudOptions {
   apiBase?: string;
   pollMs?: number;
   timeoutMs?: number;
+  /** Do not ask, and give this reason instead. */
+  skip?: string;
 }
 
 interface Row {
@@ -31,6 +33,7 @@ export type CloudReach = { google: Count; rest: Count; evidence: string[] } | { 
 export async function cloudReach(url: URL, o: CloudOptions = {}): Promise<CloudReach> {
   const api = `${o.apiBase ?? 'https://api.globalping.io'}/v1/measurements`;
   const skip = (skipped: string) => ({ skipped });
+  if (o.skip) return skip(o.skip);
   let rows: Row[];
   try {
     const res = await fetch(api, {

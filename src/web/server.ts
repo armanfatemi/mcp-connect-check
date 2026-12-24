@@ -6,11 +6,12 @@ import { stripTypeScriptTypes } from 'node:module';
 import net, { type AddressInfo } from 'node:net';
 import { Worker } from 'node:worker_threads';
 import type { CloudOptions } from '../check/cloud.ts';
+import { networkOf } from '../check/guard.ts';
 import { HOSTS, type HostId } from '../hosts.ts';
 import { ICON, PAGE } from './page.ts';
 import { STYLE } from './style.ts';
-import type { Message } from './view.ts';
-import type { Job } from './worker.ts';
+import { command, type Message } from './view.ts';
+import type { Connect, Job } from './worker.ts';
 
 export interface WebOptions {
   port: number;
@@ -26,6 +27,8 @@ export interface WebOptions {
   limits?: Partial<typeof LIMITS>;
   /** The script that runs one check. Only tests replace it. */
   worker?: URL;
+  /** The DNS servers of a public page, and how long a lookup may take. Only tests set it. */
+  dns?: NonNullable<Job['forStrangers']>['dns'];
 }
 
 const LIMITS = {
@@ -34,12 +37,24 @@ const LIMITS = {
   concurrentPerClient: 2,
   perWindow: 30,
   windowMs: 10 * 60_000,
+  /** Per IPv6 /48. One customer can have that many /64s, but a mobile network can also have many customers in one. */
+  concurrentPerWide: 4,
+  perWindowWide: 120,
   /** One whole check; the cloud test adds its own waiting time. */
   checkMs: 60_000,
   cloudMs: 60_000,
   /** One request to the tested server: Claude's own limit. */
   requestMs: 10_000,
   bodyBytes: 8192,
+  /**
+   * Public page only: requests to one destination per window, from all visitors
+   * together. An address gets more, because a CDN has many sites on one.
+   */
+  toHost: 500,
+  toAddress: 1500,
+  /** Public page only: cloud tests per hour. Globalping limits free use per address, and one test uses 10 probes. */
+  cloudPerHour: 20,
+  cloudPerHourPerClient: 5,
 };
 /** For a public page: the web's ports, so that it cannot be used to scan others. */
 const PUBLIC_PORTS = [80, 443, 8080, 8443];
@@ -62,15 +77,29 @@ function clientScript(): string {
 }
 const WORKER = new URL(import.meta.url.endsWith('.ts') ? './worker.ts' : './worker.js', import.meta.url);
 
-/** The address a limit counts against. One IPv6 customer has at least a /64. */
-function clientKey(req: http.IncomingMessage, header?: string): string {
+/** What the limits count a visitor as, and for IPv6 also the wider network. */
+function clientKeys(req: http.IncomingMessage, header?: string): { key: string; wide?: string } {
   const named = header ? String(req.headers[header.toLowerCase()] ?? '').split(',').at(-1)!.trim() : '';
-  const ip = (net.isIP(named) ? named : (req.socket.remoteAddress ?? '')).replace(/^::ffff:(?=\d+\.)/i, '');
-  if (!net.isIPv6(ip) || ip.includes('%')) return ip;
-  const [head, tail] = new URL(`http://[${ip}]/`).hostname.slice(1, -1).split('::');
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  return [...left, ...Array<string>(8 - left.length - right.length).fill('0'), ...right].slice(0, 4).join(':');
+  const ip = net.isIP(named) ? named : (req.socket.remoteAddress ?? '');
+  const key = networkOf(ip);
+  return { key, wide: net.isIPv6(ip) && key.includes(':') ? networkOf(ip, 48) : undefined };
+}
+
+type Cap = [key: string, max: number];
+
+/** Counts uses per key, and starts again when the time is over. */
+function counter(ms: number) {
+  let used = new Map<string, number>();
+  const timer = setInterval(() => (used = new Map()), ms).unref();
+  return {
+    /** Count one use against every cap, unless one of them is reached. */
+    take(...caps: Cap[]): boolean {
+      if (caps.some(([key, max]) => (used.get(key) ?? 0) >= max)) return false;
+      for (const [key] of caps) used.set(key, (used.get(key) ?? 0) + 1);
+      return true;
+    },
+    stop: () => clearInterval(timer),
+  };
 }
 
 async function readBody(req: http.IncomingMessage, max: number): Promise<string | undefined> {
@@ -105,8 +134,9 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
   };
   const running = new Map<string, number>();
   let total = 0;
-  let recent = new Map<string, number>();
-  const window = setInterval(() => (recent = new Map()), limits.windowMs).unref();
+  const visitors = counter(limits.windowMs);
+  const destinations = counter(limits.windowMs);
+  const cloudTests = counter(60 * 60_000);
   const workers = new Set<Worker>();
   let origins: Set<string>;
 
@@ -120,9 +150,15 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
     return !!origin && origins.has(origin) && (!!o.publicUrl || host === new URL(origin).host);
   }
 
-  function run(job: Job, res: http.ServerResponse, key: string): void {
+  /** Options for the cloud test. When the limit is reached, the rest of the check still runs. */
+  function cloudTest(key: string): CloudOptions {
+    if (!o.publicUrl || cloudTests.take(['all', limits.cloudPerHour], [`from ${key}`, limits.cloudPerHourPerClient])) return o.cloud ?? {};
+    return { skip: 'this page has a limit per hour for that test; try again later, or run the check on your own computer with --from-cloud' };
+  }
+
+  function run(job: Job, res: http.ServerResponse, keys: string[]): void {
     total++;
-    running.set(key, (running.get(key) ?? 0) + 1);
+    for (const key of keys) running.set(key, (running.get(key) ?? 0) + 1);
     const worker = new Worker(o.worker ?? WORKER, { workerData: job, resourceLimits: { maxOldGenerationSizeMb: 128 } });
     workers.add(worker);
     let finished = false;
@@ -138,16 +174,25 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
     const maxMs = limits.checkMs + (job.cloud ? limits.cloudMs : 0);
     const timer = setTimeout(() => send({ type: 'error', title: 'The check took too long', text: `It was stopped after ${Math.round(maxMs / 1000)} seconds. The server answers very slowly or not at all. The steps below show how far it got.` }), maxMs);
     const broke = () => send({ type: 'error', title: 'The check stopped unexpectedly', text: 'This is a fault in this page, not in your server. Try again.' });
-    worker.on('message', send);
+    worker.on('message', (m: Message | Connect) => {
+      if (m.type !== 'connect') return send(m);
+      const host = m.host.replace(/\.$/, '');
+      const networks = new Set(m.addresses.map((a) => networkOf(a)));
+      if (destinations.take([`host ${host}`, limits.toHost], ...[...networks].map((n): Cap => [`address ${n}`, limits.toAddress]))) return worker.postMessage('go on');
+      // Not a finding: it says nothing about the server.
+      send({ type: 'error', title: 'This server has been checked too often', text: `This page limits how many requests it sends to one server, from all its visitors together, and has reached that limit for ${host}. Wait ten minutes, or run the check on your own computer, with Node.js 22.18 or later:`, command: command(job.url, job.host) });
+    });
     worker.on('error', broke);
     worker.on('exit', () => {
       broke();
       clearTimeout(timer);
       workers.delete(worker);
       total--;
-      const left = running.get(key)! - 1;
-      if (left) running.set(key, left);
-      else running.delete(key);
+      for (const key of keys) {
+        const left = running.get(key)! - 1;
+        if (left) running.set(key, left);
+        else running.delete(key);
+      }
     });
     res.on('close', () => {
       finished = true;
@@ -162,10 +207,9 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
     };
     if (!sameOrigin(req)) return refuse(403, 'Checks can only be started from this page itself.');
     if (!/^application\/json\s*(;|$)/i.test(req.headers['content-type'] ?? '')) return refuse(415, 'Send JSON.');
-    const key = clientKey(req, o.clientHeader);
-    const used = (recent.get(key) ?? 0) + 1;
-    if (used > limits.perWindow) return refuse(429, 'You have run many checks in a short time. Wait ten minutes, then try again.', { 'retry-after': String(Math.ceil(limits.windowMs / 1000)) });
-    recent.set(key, used);
+    const { key, wide } = clientKeys(req, o.clientHeader);
+    const caps: Cap[] = wide ? [[key, limits.perWindow], [wide, limits.perWindowWide]] : [[key, limits.perWindow]];
+    if (!visitors.take(...caps)) return refuse(429, 'You have run many checks in a short time. Wait ten minutes, then try again.', { 'retry-after': String(Math.ceil(limits.windowMs / 1000)) });
     const body = await readBody(req, limits.bodyBytes);
     if (body === undefined) return refuse(413, 'That request is too large.');
     let input: { url?: unknown; host?: unknown; fromCloud?: unknown } | null;
@@ -179,10 +223,18 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
     const host = input?.host ?? 'claude';
     if (typeof host !== 'string' || !Object.hasOwn(HOSTS, host)) return refuse(400, 'Choose an app from the list.');
     // Counted here, with nothing awaited before run() counts itself.
-    if (total >= limits.concurrent || (running.get(key) ?? 0) >= limits.concurrentPerClient) return refuse(503, 'Other checks are still running. Try again in a minute.', { 'retry-after': '30' });
+    if (total >= limits.concurrent || (running.get(key) ?? 0) >= limits.concurrentPerClient || (wide && (running.get(wide) ?? 0) >= limits.concurrentPerWide)) return refuse(503, 'Other checks are still running. Try again in a minute.', { 'retry-after': '30' });
     if (res.destroyed) return;
     res.writeHead(200, { ...HEADERS, 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
-    run({ url: address.url, host: host as HostId, cloud: input?.fromCloud === true && host === 'claude' ? (o.cloud ?? {}) : undefined, allowLocal: !!o.allowLocal, ports: o.publicUrl ? PUBLIC_PORTS : undefined, timeoutMs: limits.requestMs }, res, key);
+    const job: Job = {
+      url: address.url,
+      host: host as HostId,
+      cloud: input?.fromCloud === true && host === 'claude' ? cloudTest(key) : undefined,
+      allowLocal: !!o.allowLocal,
+      forStrangers: o.publicUrl ? { ports: PUBLIC_PORTS, dns: o.dns } : undefined,
+      timeoutMs: limits.requestMs,
+    };
+    run(job, res, wide ? [key, wide] : [key]);
   }
 
   const server = http.createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
@@ -204,7 +256,7 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
     url: o.publicUrl ?? `http://${o.listen === '::1' ? '[::1]' : '127.0.0.1'}:${port}/`,
     port,
     close: async () => {
-      clearInterval(window);
+      for (const c of [visitors, destinations, cloudTests]) c.stop();
       await Promise.all([...workers].map((w) => w.terminate()));
       server.closeAllConnections();
       await new Promise((r) => server.close(r));

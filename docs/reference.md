@@ -78,6 +78,8 @@ is checked to the end. For one with sign-in, the page shows the command that
 tests the rest. It connects to public addresses only, unless you start it with
 `--allow-local`.
 
+To run it for other people, read [hosting.md](hosting.md) first.
+
 ## Pick the host
 
 ```sh

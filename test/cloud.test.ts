@@ -70,6 +70,15 @@ test('a rate-limited service is a skip, not a server failure', async () => {
   assert.equal((await run([], [], 429)).f.status, 'skip');
 });
 
+test('a cloud test that is not allowed asks nobody, and says why', async () => {
+  const g = await globalping(['ok'], ['ok']);
+  const f = await cloudFinding(new URL('https://example.com/mcp'), { apiBase: g.base, skip: 'used up' });
+  g.close();
+  assert.equal(f.status, 'skip');
+  assert.match(f.summary, /used up/);
+  assert.equal(g.sent.length, 0);
+});
+
 test('only the hostname is sent, never the path or query', async () => {
   const { sent } = await run(['ok'], ['ok']);
   assert.equal(sent[0].target, 'example.com');

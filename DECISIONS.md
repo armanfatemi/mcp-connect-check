@@ -321,3 +321,41 @@ step-by-step questions, so these were made without asking.
       and Agent Connector's `resource` without a path (a warning since 26).
     - `fix` now shows warnings when sign-in was tried and not completed. With a
       closed REST API, the missing challenge is the only sign of the cause.
+31. **The page for strangers (2026-12-24).** A security review of `web` found
+    no way around the guard, but gaps for a page that anyone can open. These
+    are the answers. `docs/hosting.md` lists what remains. It is still not
+    hosted anywhere.
+    - **DNS.** With `--public-url`, names are asked with Node's own DNS client
+      and a limit of 3 seconds. The system's resolver uses 4 threads for the
+      whole process, so a few slow names stopped every check. The answer is
+      still checked in the socket's own lookup.
+    - **The local page keeps the system's resolver.** It knows the hosts file
+      and a VPN's names, and the only person a slow name can hold up is the one
+      who typed it. The CLI keeps it too.
+    - **Own network.** Every address in the subnet of an own interface is
+      refused, except for a /0, which would be the whole internet. This also
+      refuses real servers of other customers in a shared /20. That is accepted:
+      the page cannot tell them from machines that trust it. With a /32 only
+      the machine itself is known.
+    - **Private and missing names look the same** on a public page, also in
+      metadata, and also in time: every failed lookup takes the full 3 seconds.
+      The text names all the possible reasons. The local page still says that an
+      address is private.
+    - **Limits per destination** count requests, by hostname and by address.
+      The hostname alone fails with a wildcard record, and the address alone is
+      shared by many sites behind a CDN, so it gets three times as many. The
+      worker asks the page before each connection, so redirects and metadata
+      count as well. At the limit the check ends with a message, not with a
+      failed step, because it says nothing about the server. The registrable
+      domain would need a list that changes, and so a dependency.
+    - **IPv6 /48** has its own limit, four times that of a visitor. Mobile
+      networks can have many customers in one.
+    - **The Google Cloud test** has a limit per hour. Past it, the step is
+      skipped and the rest still runs.
+    - The local page has no limit per destination or for the cloud test: its
+      visitor is its owner.
+    - The test that searched the source for `fetch(` is gone. Now a full check
+      runs against a name that only the guard can resolve, and a server points
+      each kind of URL at a private address, where no connection may arrive.
+      Each kind is first tried with the address allowed, to show that the test
+      would notice.

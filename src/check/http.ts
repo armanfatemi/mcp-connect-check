@@ -5,7 +5,7 @@ import http from 'node:http';
 import https from 'node:https';
 import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
-import { guardedLookup, refuseUrl, type Guard } from './guard.ts';
+import { guardedLookup, literalIp, refuseUrl, systemNames, type Guard, type Resolve } from './guard.ts';
 
 export const NEUTRAL_UA = 'mcp-connect-check/0.2';
 export const BROWSER_UA =
@@ -33,6 +33,8 @@ export interface ReqOptions {
   rpcId?: number | string;
   /** Stop reading after this many bytes or ms (for open-ended SSE GETs). */
   peekMs?: number;
+  /** Stop reading after this many characters (default MAX_BODY). */
+  maxBody?: number;
 }
 
 function errCode(e: unknown): { code: string; message: string } {
@@ -43,6 +45,8 @@ function errCode(e: unknown): { code: string; message: string } {
 }
 
 const MAX_BODY = 2_000_000;
+/** For OAuth metadata, which is a few kB. */
+export const MAX_METADATA = 256_000;
 
 const DECODERS: Record<string, () => zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress> = { gzip: zlib.createGunzip, 'x-gzip': zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress };
 
@@ -53,15 +57,20 @@ export function guardRequests(g: Guard | undefined): void {
   guard = g;
 }
 
+/** The addresses of a name, asked in the same way as for a request. */
+export const resolveName: Resolve = (hostname) => (guard?.resolve ?? systemNames)(hostname);
+
 /**
  * One request without fetch, which retries a 421 by itself and can fail on its
  * own retry, and which cannot be told what addresses it may connect to.
  */
-function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
+async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
   const t0 = Date.now();
   const failed = (error: HttpResult['error']): HttpResult => ({ ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error });
   const refused = guard && refuseUrl(url, guard);
-  if (refused) return Promise.resolve(failed(refused));
+  if (refused) return failed(refused);
+  const ip = literalIp(url);
+  if (ip) await guard?.admit?.(ip, [ip]); // for a name, the lookup does this
   return new Promise((resolve) => {
     let answered = false;
     const req = (new URL(url).protocol === 'https:' ? https : http).request(
@@ -96,7 +105,7 @@ function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
         body.setEncoding('utf8');
         body.on('data', (d: string) => {
           text += d;
-          if (text.length > MAX_BODY) return done();
+          if (text.length > (o.maxBody ?? MAX_BODY)) return done();
           if (!sse) return;
           unread += d;
           if (!/\n\r?\n/.test(unread.slice(-d.length - 2))) return;
@@ -147,7 +156,7 @@ export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
           if (r.done) break;
           text += dec.decode(r.value, { stream: true });
           if (contentType.includes('text/event-stream') && o.rpcId !== undefined && findRpc(parseSse(text), o.rpcId)) break;
-          if (text.length > MAX_BODY) break;
+          if (text.length > (o.maxBody ?? MAX_BODY)) break;
         }
       } catch {
         bodyTimedOut = true;
