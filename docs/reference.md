@@ -35,7 +35,7 @@ as: Claude custom connector (claude.ai, Desktop, mobile, Cowork)
                       Seen in: https://github.com/anthropics/claude-ai-mcp/issues/1244
                       Docs: https://claude.com/docs/connectors/building/troubleshooting
                       Docs: https://platform.claude.com/docs/en/api/ip-addresses
-                      > POST /mcp as "mcp-connect-check/0.2": HTTP 401
+                      > POST /mcp as "mcp-connect-check/0.3": HTTP 401
                       (application/json) {"error":"unauthorized"}
                       > POST /mcp as "Claude-User": HTTP 403 (text/html)
                       <html><body><h1>403 Forbidden</h1>Request blocked by bot
@@ -365,7 +365,7 @@ post it all the same.
 ## Run it in CI
 
 ```yaml
-- uses: armanfatemi/mcp-connect-check@v0.2.1
+- uses: armanfatemi/mcp-connect-check@v0.3.0
   with:
     url: https://preview.example.com/mcp
 ```

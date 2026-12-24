@@ -10,7 +10,7 @@ import { carriesSecret, type Secrets } from '../safe.ts';
 import { safeForSecret } from './client.ts';
 import { guardedLookup, literalIp, refusalFor, refuseUrl, systemNames, type Guard, type Resolve } from './guard.ts';
 
-export const NEUTRAL_UA = 'mcp-connect-check/0.2';
+export const NEUTRAL_UA = 'mcp-connect-check/0.3';
 export const BROWSER_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 

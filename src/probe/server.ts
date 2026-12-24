@@ -658,7 +658,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
     }
   }
 
-  await new Promise<void>((resolve) => server.listen(opts.port ?? 0, opts.host ?? '127.0.0.1', resolve));
+  await new Promise<void>((resolve, reject) => server.once('error', reject).listen(opts.port ?? 0, opts.host ?? '127.0.0.1', resolve));
   const addr = server.address() as AddressInfo;
   base = opts.publicBase?.replace(/\/$/, '') ?? `http://${opts.host ?? '127.0.0.1'}:${addr.port}`;
   return {

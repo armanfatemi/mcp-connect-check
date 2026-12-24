@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { HOSTS, typedCallback, type HostId } from './hosts.ts';
@@ -93,7 +93,7 @@ async function runFix(entered: string | undefined, host: HostId, timeoutMs: numb
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   const url = (entered ?? (tty ? await ask('Address of your MCP server: ') : '')).trim();
   if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) {
-    process.stderr.write('fix needs the URL of your server: npx mcp-connect-check fix https://your-server.example.com/mcp\n');
+    process.stderr.write(`${url ? `${noUrl(url)}\n` : ''}fix needs the URL of your server: npx mcp-connect-check fix https://your-server.example.com/mcp\n`);
     return 2;
   }
   const hasClaude = tty && spawnSync('claude', ['--version'], { stdio: 'ignore' }).status === 0;
@@ -133,6 +133,56 @@ function takeSecret(): string | undefined {
   return secret || undefined;
 }
 
+/** What was typed is wrong. Only the message is shown, not where in this program it was noticed. */
+class UsageError extends Error {}
+
+const OPTIONS = {
+  host: { type: 'string', default: 'claude' },
+  login: { type: 'boolean', default: false },
+  'client-id': { type: 'string' },
+  callback: { type: 'string' },
+  'from-cloud': { type: 'boolean', default: false },
+  report: { type: 'string' },
+  json: { type: 'boolean', default: false },
+  verbose: { type: 'boolean', default: false },
+  timeout: { type: 'string', default: '10000' },
+  'no-register': { type: 'boolean', default: false },
+  'allow-local': { type: 'boolean', default: false },
+  port: { type: 'string' },
+  listen: { type: 'string', default: '127.0.0.1' },
+  'client-header': { type: 'string' },
+  out: { type: 'string', default: './transcripts' },
+  'no-auth': { type: 'boolean', default: false },
+  'public-url': { type: 'string' },
+  help: { type: 'boolean', short: 'h', default: false },
+  version: { type: 'boolean', short: 'v', default: false },
+} as const;
+
+function readArgs(args: string[]) {
+  try {
+    return parseArgs({ args, allowPositionals: true, options: OPTIONS });
+  } catch (e) {
+    const { code, message } = e as { code?: string; message: string };
+    if (!code?.startsWith('ERR_PARSE_ARGS')) throw e;
+    // Node adds advice about "--" that helps nobody here.
+    throw new UsageError(`${message.split(/\. |\n/)[0].replace(/\.$/, '')}. See all options: npx mcp-connect-check --help`);
+  }
+}
+
+function wholeNumber(name: string, value: string, min: number, max: number): number {
+  const n = Number(value);
+  if (!/^\d+$/.test(value) || n < min || n > max) throw new UsageError(`${name} needs a whole number from ${min} to ${max}, not "${value}".`);
+  return n;
+}
+
+/** People leave out https:// because browsers do not need it. */
+function noUrl(typed: string): string {
+  const local = /^(localhost|127\.0\.0\.1)(:\d+)?(\/\S*)?$/.test(typed);
+  const guess = `${local ? 'http' : 'https'}://${typed}`;
+  return `Not a URL: ${typed}${local || /^[\w-]+(\.[\w-]+)+(:\d+)?(\/\S*)?$/.test(typed) ? `. Did you mean ${guess}?` : ''}`;
+}
+const isWebUrl = (s: string) => URL.canParse(s) && /^https?:$/.test(new URL(s).protocol);
+
 async function main(argv: string[]): Promise<number> {
   const secret = takeSecret();
   // Before parseArgs, whose error could repeat what was typed.
@@ -140,30 +190,12 @@ async function main(argv: string[]): Promise<number> {
     process.stderr.write(`There is no flag for the client secret, because it would stay in your shell history and show in process lists.\nSet it as the environment variable ${SECRET_ENV} instead. If the one you just typed is real, replace it.\n`);
     return 2;
   }
-  const { values, positionals } = parseArgs({
-    args: argv,
-    allowPositionals: true,
-    options: {
-      host: { type: 'string', default: 'claude' },
-      login: { type: 'boolean', default: false },
-      'client-id': { type: 'string' },
-      callback: { type: 'string' },
-      'from-cloud': { type: 'boolean', default: false },
-      report: { type: 'string' },
-      json: { type: 'boolean', default: false },
-      verbose: { type: 'boolean', default: false },
-      timeout: { type: 'string', default: '10000' },
-      'no-register': { type: 'boolean', default: false },
-      'allow-local': { type: 'boolean', default: false },
-      port: { type: 'string' },
-      listen: { type: 'string', default: '127.0.0.1' },
-      'client-header': { type: 'string' },
-      out: { type: 'string', default: './transcripts' },
-      'no-auth': { type: 'boolean', default: false },
-      'public-url': { type: 'string' },
-      help: { type: 'boolean', short: 'h', default: false },
-    },
-  });
+  const { values, positionals } = readArgs(argv);
+  if (values.version) {
+    process.stdout.write(`${JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')).version}\n`);
+    return 0;
+  }
+  if (positionals[0] === 'check') positionals.shift(); // not a command, but people type it
   if (values.help || positionals.length === 0) {
     process.stdout.write(USAGE);
     return positionals.length === 0 && !values.help ? 2 : 0;
@@ -181,8 +213,8 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(answer.text);
     return answer.found ? 0 : 1;
   }
-  if (positionals[0] === 'web') return runWeb(Number(values.port ?? 8788), values.listen!, values['public-url'], values['client-header'], values['allow-local']);
-  const port = Number(values.port ?? 8787);
+  if (positionals[0] === 'web') return runWeb(wholeNumber('--port', values.port ?? '8788', 0, 65535), values.listen!, values['public-url'], values['client-header'], values['allow-local']);
+  const port = wholeNumber('--port', values.port ?? '8787', 0, 65535);
   if (positionals[0] === 'relay') {
     const upstream = positionals[1] ?? '';
     if (!URL.canParse(upstream) || !/^https?:$/.test(new URL(upstream).protocol)) return usage('relay needs the URL of your server: npx mcp-connect-check relay https://your-server.example.com/mcp');
@@ -198,6 +230,7 @@ async function main(argv: string[]): Promise<number> {
     });
     return 0;
   }
+  const timeoutMs = wholeNumber('--timeout', values.timeout, 1, 600_000);
   const all = values.host === 'all';
   if (!all && !Object.hasOwn(HOSTS, values.host!)) return usage(`Unknown host "${values.host}". Choose one of: ${Object.keys(HOSTS).join(', ')}, all`);
   const hosts = all ? (Object.keys(HOSTS) as HostId[]) : [values.host as HostId];
@@ -214,23 +247,17 @@ async function main(argv: string[]): Promise<number> {
   if (values.report && !/\.(md|html)$/.test(values.report)) return usage('--report needs a file name ending in .md or .html.');
   if (positionals[0] === 'fix') {
     if (all) return usage('fix works with one host at a time.');
-    return runFix(positionals[1], hosts[0], Number(values.timeout), values['allow-local'], client);
+    return runFix(positionals[1], hosts[0], timeoutMs, values['allow-local'], client);
   }
-  let url: URL;
-  try {
-    url = new URL(positionals[0]);
-  } catch {
-    process.stderr.write(`Not a URL: ${positionals[0]}\n`);
-    return 2;
-  }
+  if (!isWebUrl(positionals[0])) return usage(noUrl(positionals[0]));
   const reports: Report[] = [];
   for (const host of hosts) {
     reports.push(
       await runCheck(positionals[0], {
         host,
-        timeoutMs: Number(values.timeout),
+        timeoutMs,
         // With several hosts, wait for a sleeping server once.
-        wakeMs: reports.some((r) => r.failedStep === 'reach') ? Number(values.timeout) : undefined,
+        wakeMs: reports.some((r) => r.failedStep === 'reach') ? timeoutMs : undefined,
         allowLocal: values['allow-local'],
         noRegister: values['no-register'],
         client,
@@ -252,7 +279,8 @@ main(process.argv.slice(2)).then(
     process.exitCode = code;
   },
   (e) => {
-    process.stderr.write(String(e?.stack ?? e) + '\n');
+    const busy = e?.code === 'EADDRINUSE' && `Port ${e.port} is in use. Choose another one with --port.`;
+    process.stderr.write(`${e instanceof UsageError ? e.message : busy || String(e?.stack ?? e)}\n`);
     process.exitCode = 2;
   },
 );

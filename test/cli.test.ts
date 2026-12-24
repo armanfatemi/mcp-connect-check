@@ -103,3 +103,32 @@ test('a check of a hostname exits as soon as it is done, not after the DNS timeo
     await probe.close();
   }
 });
+
+test('wrong input gets one clear line, not a stack trace', async (t) => {
+  const taken = await startProbe({});
+  t.after(() => taken.close());
+  const port = new URL(taken.url).port;
+  const cases: [string[], RegExp][] = [
+    [['--hots', 'claude'], /^Unknown option '--hots'\. See all options: .*--help$/],
+    [['https://example.com/mcp', '--host'], /'--host <value>' argument missing/],
+    [['example.com/mcp'], /^Not a URL: example\.com\/mcp\. Did you mean https:\/\/example\.com\/mcp\?$/],
+    [['check', 'localhost:3000/mcp'], /Did you mean http:\/\/localhost:3000\/mcp\?$/],
+    [['chekc'], /^Not a URL: chekc$/],
+    [['https://example.com/mcp', '--timeout', 'soon'], /^--timeout needs a whole number/],
+    [['web', '--port', '99999'], /^--port needs a whole number/],
+    [['record', '--port', port], /^Port \d+ is in use\. Choose another one with --port\.$/],
+    [['relay', 'https://example.com/mcp', '--port', port, '--out', os.tmpdir()], /^Port \d+ is in use/],
+  ];
+  await Promise.all(
+    cases.map(async ([args, expected]) => {
+      const r = await cli(args);
+      assert.match(r.err.trim(), expected);
+      assert.deepEqual([r.code, r.err.trim().split('\n').length, r.out], [2, 1, ''], args.join(' '));
+    }),
+  );
+});
+
+test('--version prints the version of the package', async () => {
+  const { version } = JSON.parse(await readFile(path.join(import.meta.dirname, '..', 'package.json'), 'utf8'));
+  assert.deepEqual(await cli(['--version']), { code: 0, out: `${version}\n`, err: '' });
+});
