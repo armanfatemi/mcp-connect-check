@@ -145,9 +145,9 @@ issue they came from.
 | `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token). A same-host 307/308 is a warning | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121) |
 | `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`). If your own computer gets no answer, `reach` uses the same test to say whether the server is down or only blocked for you | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
 | `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one, or answers with a CAPTCHA or bot-check page | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244), [#1442](https://github.com/anthropics/claude-ai-mcp/issues/1442) |
-| `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401 | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
+| `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401, or answers with a web page | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
-| `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` differs from the URL you enter (exact for Claude; a trailing slash or shorter path is a warning for SDK-based hosts) | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
+| `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` names a different server (a trailing slash or a shorter path is a warning). Missing metadata is only a warning when the MCP origin has authorization server metadata | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
 | `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT) | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301) |
 | `register` | No dynamic registration and no usable client ID metadata document; the registration endpoint errors | [claude-ai-mcp#705](https://github.com/anthropics/claude-ai-mcp/issues/705) |
 | `redirect` | The host's redirect URI is not allowed (claude.ai callback; `localhost` vs `127.0.0.1`), including IdP error pages | [claude-code#91846](https://github.com/anthropics/claude-code/issues/91846) |
@@ -227,7 +227,7 @@ fields and key-like URL parts are removed, but read it before you post it.
 ## Run it in CI
 
 ```yaml
-- uses: armanfatemi/mcp-connect-check@main # pin to a commit
+- uses: armanfatemi/mcp-connect-check@v0.2.1
   with:
     url: https://preview.example.com/mcp
 ```

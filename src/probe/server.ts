@@ -19,6 +19,13 @@ export type Fault =
   | 'promptsAdvertisedNotHonoured' // advertises prompts, prompts/list -> -32601 (tableau-mcp#1326)
   | 'noResourceMetadataParam' // 401 without resource_metadata; PRM only at path-specific URI (claude-ai-mcp#1212)
   | 'resourceMismatch' // PRM resource has a trailing slash the client did not use (claude-code#52871)
+  | 'resourceOriginOnly' // PRM resource is the origin, without the MCP path (common on vendor servers)
+  | 'resourceOtherHost' // PRM resource names a different server
+  | 'metadataAtOriginOnly' // no PRM at all; authorization server metadata at the MCP origin (2025-03-26 style)
+  | 'signInAtToolsList' // initialize is open, tools/list answers 401
+  | 'plainJsonError' // the platform answers 404 with a JSON error that is not JSON-RPC
+  | 'webPage' // the URL serves a web page with HTTP 200
+  | 'sseBehindSignIn' // POST gets a web page, GET (legacy SSE) asks for sign-in
   | 'modernOnly' // rejects legacy initialize (2026-07-28 only)
   | 'noPkceAdvertised' // AS metadata lacks code_challenge_methods_supported
   | 'redirectToOtherHost' // MCP URL redirects to another hostname (Claude troubleshooting docs)
@@ -38,6 +45,7 @@ export type Fault =
   | 'botChallenge' // LiteSpeed answers every request with a CAPTCHA page and HTTP 200 (claude-ai-mcp#1442)
   | 'botChallengeMetadata' // Cloudflare challenges the discovery documents only
   | 'blockAuthedMcp' // WAF lets sign-in through but returns 403 to MCP requests with a token (claude-ai-mcp#1420)
+  | 'resourceTemplatesUnauthorized' // the same, answering 401 with a plain JSON error
   | 'resourceTemplatesMissing'; // advertises resources; resources/templates/list -> -32601
 
 export interface LogEntry {
@@ -137,7 +145,11 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
   let base = '';
   const issuer = () => (faults.has('issuerMismatch') ? `${base}/oauth` : base);
   const pathSuffix = mcpPath === '/' ? '' : mcpPath;
-  const resourceUrl = () => `${base}${pathSuffix}` + (faults.has('resourceMismatch') ? '/' : '');
+  const resourceUrl = () => {
+    if (faults.has('resourceOriginOnly')) return base;
+    if (faults.has('resourceOtherHost')) return `https://other.example.com${pathSuffix}`;
+    return `${base}${pathSuffix}` + (faults.has('resourceMismatch') ? '/' : '');
+  };
   const prmUrl = () =>
     faults.has('brokenResourceMetadataPointer')
       ? `${base}/metadata/missing.json`
@@ -246,7 +258,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       // --- OAuth discovery ---
       if (auth && req.method === 'GET' && url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
         const pathSpecific = url.pathname === `/.well-known/oauth-protected-resource${pathSuffix}`;
-        if (faults.has('noResourceMetadataParam') && !pathSpecific) return json(404, { error: 'not_found' });
+        if (faults.has('metadataAtOriginOnly') || (faults.has('noResourceMetadataParam') && !pathSpecific)) return json(404, { error: 'not_found' });
         return json(200, {
           resource: resourceUrl(),
           authorization_servers: [faults.has('issuerTrailingSlash') ? `${base}/` : base],
@@ -417,6 +429,13 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
 
       // --- Streamable HTTP MCP endpoint ---
       if (url.pathname === mcpPath || ((faults.has('resourceMismatch') || faults.has('redirectSameHost')) && url.pathname === mcpPath + '/')) {
+        if (faults.has('plainJsonError')) return json(404, { error: 'not_found', error_description: 'The requested resource was not found' });
+        if (faults.has('sseBehindSignIn') && req.method === 'GET') return json(401, { error: 'unauthorized' });
+        if (faults.has('webPage') || faults.has('sseBehindSignIn')) {
+          res.writeHead(200, { 'content-type': 'text/html' });
+          res.end('<!DOCTYPE html><html><head><title>Example product</title></head><body>Welcome</body></html>');
+          return finish(200, undefined, 'web page');
+        }
         if (req.method !== 'POST') {
           res.writeHead(405, { allow: 'POST' });
           res.end();
@@ -428,10 +447,10 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           return finish(421);
         }
         if (faults.has('hostCheck403')) return json(403, { jsonrpc: '2.0', error: { code: -32000, message: `Invalid Host: ${req.headers.host}` }, id: null });
-        if (auth) {
+        if (auth && !(faults.has('signInAtToolsList') && (body as JsonRpc)?.method !== 'tools/list')) {
           const m = /^Bearer (.+)$/i.exec(String(req.headers.authorization ?? ''));
           if (!m || !accessTokens.has(m[1])) {
-            const params = faults.has('noResourceMetadataParam')
+            const params = faults.has('noResourceMetadataParam') || faults.has('metadataAtOriginOnly')
               ? 'Bearer realm="mcp"'
               : `Bearer resource_metadata="${prmUrl()}", scope="mcp"`;
             const err = m ? ', error="invalid_token"' : '';
@@ -468,6 +487,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           res.end();
           return finish(202);
         }
+        if (msg.method === 'resources/templates/list' && faults.has('resourceTemplatesUnauthorized')) return json(401, { error: 'unauthorized' });
         const reply = mcpReply(msg);
         const headers: Record<string, string> = {};
         if (msg.method === 'initialize') {
@@ -502,7 +522,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         const supported = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
         const capabilities: Record<string, unknown> = { tools: { listChanged: false } };
         if (faults.has('promptsAdvertisedNotHonoured')) capabilities.prompts = {};
-        if (faults.has('resourceTemplatesMissing')) capabilities.resources = {};
+        if (faults.has('resourceTemplatesMissing') || faults.has('resourceTemplatesUnauthorized')) capabilities.resources = {};
         return ok({
           protocolVersion: supported.includes(requested) ? requested : '2025-11-25',
           capabilities,
@@ -520,7 +540,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         return err(-32602, `Unknown tool: ${p?.name}`);
       }
       case 'resources/list':
-        if (faults.has('resourceTemplatesMissing')) return ok({ resources: [] });
+        if (faults.has('resourceTemplatesMissing') || faults.has('resourceTemplatesUnauthorized')) return ok({ resources: [] });
         return err(-32601, 'Method not found');
       default:
         return err(-32601, 'Method not found');

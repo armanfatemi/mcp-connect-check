@@ -43,14 +43,17 @@ if (refused) {
     command: command(job.url, job.host, refused.code === 'PORT_REFUSED' ? '' : ' --allow-local'),
   });
 } else {
-  post({ type: 'plan', steps: plan(job.host, !!job.cloud) });
+  const steps = plan(job.host, !!job.cloud);
+  post({ type: 'plan', steps });
   const report = await runCheck(job.url, {
     host: job.host,
     timeoutMs: job.timeoutMs,
     allowLocal: job.allowLocal,
     noRegister: true,
     cloud: job.cloud,
-    onFinding: (f) => post({ type: 'step', step: stepView(clip(f), job.host) }),
+    onFinding: (f) => {
+      if (steps.some((s) => s.id === f.step)) post({ type: 'step', step: stepView(clip(f), job.host) });
+    },
   });
   post({ type: 'done', result: resultView(clip(report), job.url, job.allowLocal) });
 }

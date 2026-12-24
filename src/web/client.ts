@@ -86,26 +86,22 @@ function stepRow(s: StepView): HTMLElement {
 
 /** The step list, redrawn row by row as answers come in. */
 function stepList(steps: { id: string; label: string }[]) {
-  const rows = new Map<string, HTMLElement>();
-  const list = el('ol', '');
-  for (const s of steps) {
-    const li = el('li', 'todo', el('span', 'name', s.label), el('span', 'mark'));
-    rows.set(s.id, li);
-    list.append(li);
-  }
+  const todo = (s: { label: string }) => el('li', 'todo', el('span', 'name', s.label), el('span', 'mark'));
+  const list = el('ol', '', ...steps.map(todo));
   const markNow = () => {
     const next = list.querySelector('.todo');
     next?.classList.add('now');
     if (next) next.querySelector('.mark')!.textContent = 'Checking';
-    return steps.find((s) => rows.get(s.id) === next)?.label;
+    return next?.querySelector('.name')!.textContent;
   };
   return {
     section: el('section', 'steps', el('h2', '', 'Step by step'), list),
     markNow,
     set(s: StepView) {
-      const row = stepRow(s);
-      rows.get(s.id)?.replaceWith(row);
-      rows.set(s.id, row);
+      const at = steps.findIndex((x) => x.id === s.id);
+      // A step can come again, when sign-in turns out to be needed later on. The ones after it start over.
+      while (list.children.length > at) list.lastChild!.remove();
+      list.append(stepRow(s), ...steps.slice(at + 1).map(todo));
       return markNow();
     },
     end() {

@@ -42,6 +42,8 @@ async function against(faults: Fault[], auth: boolean, body = {}) {
   const probe = await probeWith({ faults, auth });
   const { last, messages } = await check(await web(), { url: probe.url, ...body });
   assert.equal(last?.type, 'done', JSON.stringify(last));
+  const planned = messages.flatMap((m) => (m.type === 'plan' ? m.steps.map((s) => s.id) : []));
+  for (const m of messages) if (m.type === 'step') assert.ok(planned.includes(m.step.id), `${m.step.id} has no row on the page`);
   return { result: (last as Extract<Message, { type: 'done' }>).result, messages, probe };
 }
 /** A tested server that answers however the test likes. */
@@ -63,6 +65,15 @@ test('with sign-in it stops before registering, and shows the command for the re
   const { result, probe } = await against([], true);
   assert.equal(result.verdict, 'stopped');
   assert.equal(result.next?.command, `npx mcp-connect-check ${probe.url} --login --allow-local`);
+  assert.deepEqual(probe.log.filter((e) => /register|authorize|token/.test(e.path)), []);
+});
+
+test('when sign-in starts at tools/list, the page is told to go back to it', async () => {
+  const { result, messages, probe } = await against(['signInAtToolsList'], true);
+  assert.equal(result.verdict, 'stopped');
+  const steps = messages.flatMap((m) => (m.type === 'step' ? [m.step.id] : []));
+  assert.equal(steps.filter((s) => s === 'transport').length, 2);
+  assert.deepEqual(steps.slice(steps.lastIndexOf('transport')), ['transport', 'auth.challenge', 'auth.resource', 'auth.server', 'register', 'redirect']);
   assert.deepEqual(probe.log.filter((e) => /register|authorize|token/.test(e.path)), []);
 });
 

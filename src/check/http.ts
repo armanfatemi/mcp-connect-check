@@ -210,7 +210,8 @@ export function rpcFromResponse(r: HttpResult, id: string | number): RpcMessage 
   try {
     const m = JSON.parse(r.text) as RpcMessage | RpcMessage[];
     if (Array.isArray(m)) return m.find((x) => x.id === id);
-    return m;
+    // Gateways and hosting platforms answer with JSON errors of their own shape.
+    return m?.result || typeof m?.error?.code === 'number' ? m : undefined;
   } catch {
     return undefined;
   }
