@@ -4,6 +4,9 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import type { Report } from '../src/check/run.ts';
+import { formatText } from '../src/report.ts';
+import { shareableMarkdown } from '../src/share.ts';
 import { startProbe, type Fault } from '../src/probe/server.ts';
 
 const CLI = path.join(import.meta.dirname, '..', 'src', 'cli.ts');
@@ -149,6 +152,24 @@ test('--host all does not call a host ok when the run stopped before the end', a
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /^  stop  claude +no failure before "redirect", the rest was not tested$/m);
   assert.doesNotMatch(r.out, /^  ok /m);
+});
+
+test('no failure is not called a proof, and the web host gets a message', async () => {
+  const pass = { url: 'https://mcp.example.com/k/a1b2c3d4e5f6a7b8/mcp', host: 'claude', hostName: 'Claude', verdict: 'pass', findings: [], notes: [] } as unknown as Report;
+  const text = formatText(pass);
+  assert.match(text, /Result: no problems found/);
+  assert.match(text, /does not prove that Claude can connect/);
+  assert.match(text, /send this to your web host:[^]*160\.79\.104\.0\/21[^]*Thank you\./);
+  assert.doesNotMatch(text.split('send this')[1].split('relay between')[0], /a1b2c3d4/, 'the message goes to someone else');
+  assert.match(shareableMarkdown([pass]), /A message for the web host:[^]*160\.79/);
+  const stopped = formatText({ ...pass, verdict: 'stopped' });
+  assert.match(stopped, /does not prove/);
+  assert.doesNotMatch(stopped, /send this/, 'there is more to test first');
+  assert.doesNotMatch(formatText({ ...pass, verdict: 'fail' }), /does not prove|send this/);
+  const cursor = formatText({ ...pass, host: 'cursor' });
+  assert.match(cursor, /on the computer it runs on/);
+  assert.doesNotMatch(cursor, /web host/);
+  assert.match(formatText({ ...pass, host: 'chatgpt' }), /openai\.com\/chatgpt-connectors\.json/);
 });
 
 test('a sign-in page that may stop the host is not reported as no problem', async () => {
