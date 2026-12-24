@@ -3,6 +3,9 @@
 
 import http from 'node:http';
 import https from 'node:https';
+import { pipeline } from 'node:stream';
+import zlib from 'node:zlib';
+import { guardedLookup, refuseUrl, type Guard } from './guard.ts';
 
 export const NEUTRAL_UA = 'mcp-connect-check/0.2';
 export const BROWSER_UA =
@@ -33,38 +36,86 @@ export interface ReqOptions {
 }
 
 function errCode(e: unknown): { code: string; message: string } {
-  const err = e as { name?: string; message?: string; cause?: { code?: string; message?: string } };
+  const err = e as { name?: string; message?: string; code?: string; cause?: { code?: string; message?: string } };
   if (err?.name === 'TimeoutError' || err?.name === 'AbortError') return { code: 'TIMEOUT', message: 'no response before the timeout' };
-  const code = err?.cause?.code ?? err?.name ?? 'ERROR';
-  return { code, message: err?.cause?.message ?? err?.message ?? String(e) };
+  const code = err?.cause?.code ?? err?.code ?? err?.name ?? 'ERROR';
+  return { code, message: err?.cause?.message ?? (err?.message || code) };
 }
 
-/** One request without fetch, which retries a 421 by itself and can fail on its own retry. */
+const MAX_BODY = 2_000_000;
+
+const DECODERS: Record<string, () => zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress> = { gzip: zlib.createGunzip, 'x-gzip': zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress };
+
+let guard: Guard | undefined;
+
+/** From now on, refuse every request in this process or worker that the guard does not allow. */
+export function guardRequests(g: Guard | undefined): void {
+  guard = g;
+}
+
+/**
+ * One request without fetch, which retries a 421 by itself and can fail on its
+ * own retry, and which cannot be told what addresses it may connect to.
+ */
 function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
   const t0 = Date.now();
+  const failed = (error: HttpResult['error']): HttpResult => ({ ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error });
+  const refused = guard && refuseUrl(url, guard);
+  if (refused) return Promise.resolve(failed(refused));
   return new Promise((resolve) => {
-    const req = (url.startsWith('https:') ? https : http).request(
+    let answered = false;
+    const req = (new URL(url).protocol === 'https:' ? https : http).request(
       url,
-      { method: o.method ?? 'GET', headers: { 'user-agent': o.userAgent ?? NEUTRAL_UA, ...(o.headers ?? {}) }, agent: false, signal: AbortSignal.timeout(o.timeoutMs) },
+      {
+        method: o.method ?? 'GET',
+        headers: { 'user-agent': o.userAgent ?? NEUTRAL_UA, ...(o.headers ?? {}) },
+        agent: false,
+        signal: AbortSignal.timeout(o.timeoutMs),
+        lookup: guard && guardedLookup(url, guard),
+      },
       (res) => {
+        answered = true;
         let text = '';
+        let unread = ''; // SSE not yet searched for the answer
+        let settled = false;
         const done = (bodyTimedOut = false) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(peek);
           const headers = new Headers();
           for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers.set(k, String(v));
           resolve({ ok: true, status: res.statusCode ?? 0, headers, contentType: headers.get('content-type') ?? '', text, ms: Date.now() - t0, bodyTimedOut });
+          body.destroy();
+          req.destroy();
         };
-        res.setEncoding('utf8');
-        res.on('data', (d: string) => (text += d));
-        res.on('end', () => done());
-        res.on('error', () => done(true));
+        // As fetch does. MAX_BODY counts what comes out, so a small answer cannot unpack into a huge one.
+        const decoder = DECODERS[(res.headers['content-encoding'] ?? '').trim().toLowerCase()]?.();
+        const body = decoder ? pipeline(res, decoder, (e) => e && done(true)) : res;
+        const peek = o.peekMs ? setTimeout(done, o.peekMs) : undefined;
+        const sse = o.rpcId !== undefined && (res.headers['content-type'] ?? '').includes('text/event-stream');
+        body.setEncoding('utf8');
+        body.on('data', (d: string) => {
+          text += d;
+          if (text.length > MAX_BODY) return done();
+          if (!sse) return;
+          unread += d;
+          if (!/\n\r?\n/.test(unread.slice(-d.length - 2))) return;
+          if (findRpc(parseSse(unread), o.rpcId!)) return done();
+          unread = unread.slice(unread.lastIndexOf('\n\n') + 1 || unread.lastIndexOf('\n\r\n') + 1);
+        });
+        body.on('end', () => done());
+        body.on('error', () => done(true));
+        body.on('close', () => done(true));
       },
     );
-    req.on('error', (e) => resolve({ ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error: errCode(e) }));
+    req.on('error', (e) => answered || resolve(failed(errCode(e))));
+    req.on('close', () => answered || resolve(failed({ code: 'ECONNRESET', message: 'the connection closed without an answer' })));
     req.end(o.body);
   });
 }
 
 export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
+  if (guard) return plainRequest(url, o);
   const t0 = Date.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), o.timeoutMs);
@@ -96,7 +147,7 @@ export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
           if (r.done) break;
           text += dec.decode(r.value, { stream: true });
           if (contentType.includes('text/event-stream') && o.rpcId !== undefined && findRpc(parseSse(text), o.rpcId)) break;
-          if (text.length > 2_000_000) break;
+          if (text.length > MAX_BODY) break;
         }
       } catch {
         bodyTimedOut = true;
@@ -226,6 +277,6 @@ export function botChallenge(r: HttpResult): ChallengeVendor | undefined {
   if (/^(challenge|captcha)$/i.test(r.headers.get('x-amzn-waf-action') ?? '')) return 'aws';
   if (!r.contentType.includes('text/html')) return undefined;
   if (/\/\.lsrecap\/|lsrecaptcha-form/.test(r.text)) return 'litespeed';
-  const title = /<title[^>]*>([^<]*)/i.exec(r.text)?.[1] ?? '';
+  const title = /<title[^<>]*>([^<]*)/i.exec(r.text)?.[1] ?? '';
   return /captcha|(bot|human) verification|security checkpoint|not a (ro)?bot|you('re| are)? (a )?human/i.test(title) ? 'other' : undefined;
 }

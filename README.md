@@ -107,6 +107,20 @@ as: Claude custom connector (claude.ai, Desktop, mobile, Cowork)
 Result: no problems found for Claude custom connector (claude.ai, Desktop, mobile, Cowork).
 ```
 
+## In your browser
+
+```sh
+npx mcp-connect-check web
+```
+
+Open the address it prints, `http://127.0.0.1:8788/`, in your browser. Paste your server's address, choose the app and press
+Check. You get the first problem, how to fix it, and a report to copy.
+
+The page never registers a client and never signs in. A server without sign-in
+is checked to the end. For one with sign-in, the page shows the command that
+tests the rest. It connects to public addresses only, unless you start it with
+`--allow-local`.
+
 ## Pick the host
 
 ```sh

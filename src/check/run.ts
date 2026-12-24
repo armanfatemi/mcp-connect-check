@@ -124,6 +124,8 @@ export interface CheckOptions {
   login?: LoginOptions;
   /** Also test from cloud networks through Globalping (sends the hostname to it). */
   cloud?: CloudOptions;
+  /** Called with each finding as soon as it is known. A step that comes again replaces it and all after it. */
+  onFinding?: (f: Finding) => void;
 }
 
 interface Ctx {
@@ -802,7 +804,12 @@ async function stepResource(c: Ctx): Promise<Finding> {
   }
   const entered = c.entered;
   if (resource !== entered) {
-    const trim = (x: string) => x.replace(/\/+$/, '');
+    // Not /\/+$/, which takes quadratic time on a long run of slashes.
+    const trim = (x: string) => {
+      let end = x.length;
+      while (x[end - 1] === '/') end--;
+      return x.slice(0, end);
+    };
     const slash = trim(resource) === trim(entered);
     let prefix = false;
     try {
@@ -1683,6 +1690,10 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     notes: [],
   };
   const findings: Finding[] = [];
+  const add = (f: Finding) => {
+    findings.push(f);
+    opts.onFinding?.(f);
+  };
   const authSteps = new Set<StepId>(['auth.challenge', 'auth.resource', 'auth.server', 'register', 'redirect', 'authorize', 'token', 'refresh']);
   const steps: [StepId, (c: Ctx) => Promise<Finding>][] = [
     ['reach', stepReach],
@@ -1706,12 +1717,12 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
   for (let i = 0; i < steps.length; i++) {
     const [id, fn] = steps[i];
     if (authSteps.has(id) && c.authRequired === false) {
-      findings.push({ step: id, status: 'skip', summary: 'No sign-in required.' });
+      add({ step: id, status: 'skip', summary: 'No sign-in required.' });
       continue;
     }
     if (id === 'redirect' && c.noRegister) {
       verdict = 'stopped';
-      findings.push({
+      add({
         step: 'redirect',
         status: 'stop',
         summary: 'Stopped before registration and sign-in (--no-register): discovery checks only.',
@@ -1728,10 +1739,11 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
       const at = findings.findIndex((x) => x.step === 'transport');
       findings.splice(at + 1);
       findings[at] = { ...findings[at], summary: 'Streamable HTTP endpoint; initialize is open, and it asks for sign-in at tools/list (401).', docs: [DOCS.claudeLazyAuth], evidence: [...(findings[at].evidence ?? []), ...(f.evidence ?? [])] };
+      opts.onFinding?.(findings[at]);
       i = steps.findIndex(([s]) => s === 'auth.challenge') - 1;
       continue;
     }
-    findings.push(f);
+    add(f);
     if (f.status === 'fail') {
       verdict = 'fail';
       failedStep = f.step;
