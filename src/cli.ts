@@ -67,6 +67,8 @@ Web options:
   --listen <addr>   Address to listen on (default 127.0.0.1); others need --public-url
   --client-header <name>  Header in which your proxy names the visitor's address,
                     such as cf-connecting-ip, so that limits count per visitor
+  --contact <url>   With --public-url: shown on the page as the way to reach you,
+                    https://… or mailto:…
 `;
 
 /** One question at a time, so that nothing holds the terminal while a sign-in or an agent uses it. */
@@ -111,15 +113,18 @@ async function runFix(entered: string | undefined, host: HostId, timeoutMs: numb
   });
 }
 
-async function runWeb(port: number, listen: string, publicUrl: string | undefined, clientHeader: string | undefined, allowLocal: boolean): Promise<number> {
+async function runWeb(port: number, listen: string, publicUrl: string | undefined, clientHeader: string | undefined, contact: string | undefined, allowLocal: boolean): Promise<number> {
   const refuse = (m: string) => {
     process.stderr.write(m + '\n');
     return 2;
   };
   if (!['127.0.0.1', 'localhost', '::1'].includes(listen) && !publicUrl) return refuse('--listen with an address others can reach needs --public-url, the address people open the page at.');
   if (publicUrl && allowLocal) return refuse('--allow-local cannot be used with --public-url: visitors could reach your private network through the page.');
+  if (contact !== undefined && !publicUrl) return refuse('--contact is for a page that others use, so it needs --public-url.');
+  if (contact !== undefined && !(URL.canParse(contact) && /^(https:\/\/|mailto:)\S+$/.test(contact))) return refuse(`--contact needs an address that starts with https:// or mailto:, not "${contact}".`);
   try {
-    const web = await startWeb({ port, listen, publicUrl, clientHeader, allowLocal });
+    const web = await startWeb({ port, listen, publicUrl, clientHeader, contact, allowLocal });
+    process.once('SIGTERM', () => process.exit(0)); // as the first process in a container, Node ignores it otherwise
     process.stdout.write(`Open ${web.url} in your browser. Press Ctrl+C to stop.\n`);
     if (publicUrl && !clientHeader) process.stdout.write('Behind a proxy, add --client-header. Without it all visitors share one limit.\n');
     return 0;
@@ -154,6 +159,7 @@ const OPTIONS = {
   port: { type: 'string' },
   listen: { type: 'string', default: '127.0.0.1' },
   'client-header': { type: 'string' },
+  contact: { type: 'string' },
   out: { type: 'string', default: './transcripts' },
   'no-auth': { type: 'boolean', default: false },
   'public-url': { type: 'string' },
@@ -216,7 +222,7 @@ async function main(argv: string[]): Promise<number> {
     process.stdout.write(answer.text);
     return answer.found ? 0 : 1;
   }
-  if (positionals[0] === 'web') return runWeb(wholeNumber('--port', values.port ?? '8788', 0, 65535), values.listen!, values['public-url'], values['client-header'], values['allow-local']);
+  if (positionals[0] === 'web') return runWeb(wholeNumber('--port', values.port ?? '8788', 0, 65535), values.listen!, values['public-url'], values['client-header'], values.contact, values['allow-local']);
   const port = wholeNumber('--port', values.port ?? '8787', 0, 65535);
   if (positionals[0] === 'relay') {
     const upstream = positionals[1] ?? '';
