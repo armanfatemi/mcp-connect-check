@@ -74,11 +74,13 @@ healthy fixture must report all clear.
 - `--login`: a person signs in, so the steps after sign-in run on real servers (`src/login.ts`).
 - `relay`: a recording reverse proxy in front of the real server, with a diagnosis of which side stopped (`src/relay/`).
 - `--from-cloud`: the `network` step, through Globalping (`src/check/cloud.ts`).
+- `explain`: from an error message to its likely causes (`src/errors.ts`, `src/explain.ts`).
+- `web`: the discovery part of the check as a page (`src/web/`). Each check runs in a worker thread, which reports steps as they finish. `src/check/guard.ts` decides which addresses it may connect to.
 - `--report`, `--host all` and `action.yml` (`src/share.ts`).
 
 ## Not in v1
 
-Hosted service, web UI, compatibility matrix site, fixing the server,
+Hosted service, compatibility matrix site, fixing the server,
 stdio, anything needing an account. We cannot send from the hosts' egress
 IP ranges, so IP-based blocks are named as a possibility, not tested.
 

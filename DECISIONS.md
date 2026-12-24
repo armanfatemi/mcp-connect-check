@@ -31,6 +31,8 @@ step-by-step questions, so these were made without asking.
    `initialize` with `2025-11-25` (claude-ai-mcp#1214). Check mode speaks
    legacy by default, as the hosts do, and reports a modern-only server as
    a failure for legacy hosts.
+   *Partly superseded by 27: Codex sends `2025-06-18`, and Claude Code asks
+   for 2026-07-28 first from v2.1.323.*
 7. **Technology.** TypeScript on Node, run directly with Node's type
    stripping during development, compiled with `tsc` for the package. No
    runtime dependencies in check mode. Tests with `node:test`.
@@ -159,7 +161,7 @@ step-by-step questions, so these were made without asking.
       the headers Cloudflare and AWS document, LiteSpeed's form, or the page
       title. A title alone is matched narrowly, to avoid naming a normal page.
     - The LiteSpeed recipe comes from its documentation and was not run.
-      (Later run, found wrong and replaced: decision 27.)
+      (Later run, found wrong and replaced: decision 30.)
     - `--from-cloud` was skipped when `reach` failed, which is when it helps
       most. The result is now part of the `reach` finding, not a second
       failure, so there is still one failing step per run. `/` is tried from
@@ -202,7 +204,94 @@ step-by-step questions, so these were made without asking.
     - Servers with no way to register (8 of the vendors) still fail, because a
       custom connector cannot connect without a client ID typed in by hand. The
       text now says that this may be intended.
-27. **WordPress recipes, and a new LiteSpeed one (2026-12-23).** WordPress
+27. **`web`: the check as a page (2026-12-23).** For site owners who never
+    open a terminal. Replaces "no hosted web UI yet" in decision 23; hosting it
+    is still a separate decision.
+    - The check follows URLs that the tested server names, so the guard sits in
+      `request()`, which every request to that server goes through. It is set
+      once per worker, so a new step cannot forget it. The DNS answer is checked
+      in the socket's own lookup, so a second answer (DNS rebinding) is never
+      used. `fetch` cannot do this without a dependency, so guarded requests
+      use `node:http`. Without a guard, as in the CLI, `fetch` is still used.
+    - A name is refused if any of its addresses is not public. This machine's
+      own addresses are refused too, public ones included, because services
+      closed to the internet can still answer the machine itself.
+    - One worker thread per check. A server can send text that keeps a regular
+      expression busy for minutes; a worker can be ended, and the page keeps
+      answering. A test does this with a worker that never returns.
+    - Discovery only (`noRegister`). A page for strangers should not create
+      clients on sign-in servers.
+    - With `--public-url` only ports 80, 443, 8080 and 8443 are checked, so the
+      page is not a port scanner. `--allow-local` is refused there.
+    - The page cannot see which SDK a server uses, so it lists the fix for each.
+    - The script is a TypeScript file that `tsc` compiles with the rest, and the
+      HTML and CSS are strings, so the package needs no other build step.
+28. **Host facts compared again with docs and source (2026-12-23).** The check
+    found no problem in several confirmed cases, and some host values were out
+    of date. Each point was checked against the host's docs, its source code or
+    the issue itself.
+    - **Port 443 (Claude).** Now documented ("on port 443", connectors/custom/
+      add-unlisted). A collaborator says the same about authorization servers
+      in claude-ai-mcp#1155. The rule covers the MCP URL, the metadata pointer,
+      the issuer, the token endpoint, and the registration endpoint when Claude
+      would use it. The sign-in page is opened by the browser and is left out.
+      `--allow-local` turns the rule off.
+    - **Scopes (Claude).** With none named, Claude was seen asking for the
+      whole list of the authorization server (#1399, #1084; both reporters
+      found and fixed the cause). The official Python SDK does the same, in the
+      same order, so an empty list in the resource metadata counts as named.
+      This is a warning, because many servers grant the whole list. A refusal
+      seen at the authorization endpoint is a failure.
+    - **Codex's origin rule** is copied from `issuer_binding.rs` at v0.180.0,
+      with its two providers let through by name. The list has changed before.
+    - **Callbacks.** ChatGPT and Codex add an ID to the callback and to the
+      client document's address, unless the server supports RFC 9207. Codex's ID
+      is a hash of the URL, tested with the value from its own tests. How
+      ChatGPT makes its ID is not documented, so the check uses a made-up one,
+      which chatgpt.com serves a client document for. A server that allows only
+      its own exact ChatGPT address is then refused here; the finding says so.
+    - **Timeouts.** Claude gives a refresh 30 s, so this check does too. Codex's
+      values (30 s, refresh 45 s) are from its source. Its docs and source
+      disagree on the MCP start-up timeout (10 s and 30 s), which is not used.
+    - **Client documents.** ChatGPT also accepts `private_key_jwt`, so a server
+      listing only that no longer falls back to registration. The check cannot
+      sign as ChatGPT and stops at the token step. VS Code does not look for
+      `none`, by its docs and source.
+    - **`python-httpx` also POSTs to the MCP endpoint** (#1385, and logs in
+      #1421 and #1458), so the firewall step tests that too.
+    - **Quick tunnels** (`trycloudflare.com`) are a warning for Claude. #1231
+      was fixed by moving to an own domain, and #1214 has more reports, but some
+      of its reporters are not on a tunnel and the reason is not known.
+    - **`--from-cloud` stays Claude only.** ChatGPT publishes 400 ranges. A
+      sample was mostly Microsoft, with Amazon and several carriers, so no one
+      cloud stands in for them.
+    - Not done here: a server that speaks only 2026-07-28 still fails for
+      Claude Code, although Claude Code can use it. That needs the
+      `server/discover` probe.
+    - Run read-only against 26 public vendor servers as Claude, ChatGPT and
+      Codex. Claude's results did not change. One new failure: Codex with
+      api.ahrefs.com, which codex#52997 reports for that same server.
+29. **`explain`: from an error message to its causes (2026-12-23).** People
+    arrive with a message, not a diagnosis, and search for its words.
+    - `src/errors.ts` holds the content. The CLI, `docs/errors.md` and the
+      README table are made from it, and a test fails when they differ.
+    - A cause counts as confirmed only where the reporter found it or a
+      maintainer named it from a trace. Causes are sorted by that count, and
+      the output says it can be any of them. A cause without such a thread is
+      last and says why it is listed.
+    - The threads were read with `gh`, read-only, as asked for this task. That
+      changes decision 2. About 1,500 issues that mention one of the messages
+      were downloaded, and the threads with a confirmed cause were read.
+    - Three messages have no confirmed cause: "couldn't complete the
+      connection", "had a problem" and Bad Gateway. They are listed because
+      people see them, and the text says so.
+    - "Couldn't check the server" was left out: its best report ruled out the
+      suspected cause. "Unexpected error while invoking tool" was left out
+      because it comes after connecting, which this tool does not test.
+    - An unknown message exits with 1, so a script can tell.
+    - The README was cut to what a person with a broken connector needs. The
+      rest moved to `docs/reference.md`.
+30. **WordPress recipes, and a new LiteSpeed one (2026-12-23).** WordPress
     keeps coming up in claude-ai-mcp issues. The failures were reproduced in
     Docker with WordPress 7.2, the official MCP Adapter 0.7.4, Agent Connector
     1.34.0, Royal MCP 2.0.8, Easy MCP AI 2.8.0 and Novamira 2.0.5.
