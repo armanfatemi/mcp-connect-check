@@ -1,5 +1,7 @@
 import type { Finding, Report } from './check/run.ts';
+import { command } from './command.ts';
 import { HOSTS } from './hosts.ts';
+import { notTested } from './share.ts';
 
 const MARK: Record<Finding['status'], string> = { pass: 'ok  ', fail: 'FAIL', warn: 'warn', skip: 'skip', stop: 'stop', need: 'need' };
 
@@ -45,6 +47,18 @@ export function formatText(r: Report, verbose = false): string {
   else if (r.verdict === 'stopped') out.push('Result: no failure found up to where this run stopped.');
   else if (warnings(r).length) out.push(`Result: no step failed for ${r.hostName}, but read the warnings above: ${warnings(r).join(', ')}.`);
   else out.push(`Result: no problems found for ${r.hostName}.`);
+  if (r.verdict === 'pass' || r.verdict === 'stopped') out.push('', nothingFound(r));
+  return out.join('\n');
+}
+
+/** The end of a run without a failure: what it does not prove, and what to do if the host still fails. */
+export function nothingFound(r: Report): string {
+  const { text, message } = notTested(r);
+  const out = [wrap(text, '')];
+  // Before the end there is more to test first.
+  if (r.verdict !== 'pass') return out[0];
+  if (message) out.push('', `If ${HOSTS[r.host].short} still cannot connect, send this to your web host:`, '', ...message.split('\n').map((l) => l && wrap(l, '  ')));
+  out.push('', 'To see which side stops, put the relay between them:', `  ${command(r.url, 'claude', '', 'relay')}`);
   return out.join('\n');
 }
 
@@ -68,6 +82,7 @@ export function formatSummary(reports: Report[]): string {
     details.push('', `${r.host}: ${failing.summary}`);
     if (failing.fix) details.push(wrap('Fix: ' + failing.fix, '  '));
   }
+  if (reports.some((r) => HOSTS[r.host].hosted && r.verdict !== 'fail')) details.push('', wrap('A firewall that blocks only the network of Claude or ChatGPT does not show here.', ''));
   out.push(...details, '', 'Run again with --host <id> for the full report on one host.');
   return out.join('\n');
 }

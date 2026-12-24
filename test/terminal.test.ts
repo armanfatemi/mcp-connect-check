@@ -77,7 +77,7 @@ test('fix exits by itself, both after q and after the problem is solved', { skip
       target = healthy.port;
       for (const c of open) c.destroy(); // as a restart would
     });
-    assert.match(solved, /Claude can connect/, solved.slice(-600));
+    assert.match(solved, /Every step worked from here/, solved.slice(-600));
     assert.match(solved, /EXIT 0$/, solved.slice(-600));
   } finally {
     front.close();

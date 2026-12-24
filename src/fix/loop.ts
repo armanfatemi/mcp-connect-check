@@ -5,6 +5,7 @@ import type { Finding, Report } from '../check/run.ts';
 import { HOSTS, type HostId } from '../hosts.ts';
 import { command } from '../command.ts';
 import { plainText } from '../safe.ts';
+import { nothingFound } from '../report.ts';
 import { shareableText } from '../share.ts';
 import { ADVICE } from './advice.ts';
 import { recipesFor, type Recipe } from './recipes.ts';
@@ -127,9 +128,9 @@ export async function fixLoop(o: FixOptions): Promise<number> {
     if (r.verdict === 'pass') {
       if (before) o.write(`\nFixed: ${before.summary}\n`);
       const suspect = r.findings.some((f) => f.suspect);
-      o.write(`\n${suspect ? `Every step worked here, but the sign-in page may still stop ${name}. See the first point below.` : `${name} can connect. Every step worked, up to listing the tools.`}\n${url === o.url ? '' : `Enter this address in ${name}: ${plainText(url)}\n`}`);
+      o.write(`\n${suspect ? `Every step worked here, but the sign-in page may still stop ${name}. See the first point below.` : `Every step worked from here, up to listing the tools.`}\n${url === o.url ? '' : `Enter this address in ${name}: ${plainText(url)}\n`}`);
       await warnings(r);
-      o.write(`\nIf ${name} still refuses, find out which side stops:\n  ${command(url, 'claude', '', 'relay')}\n`);
+      o.write(`\n${nothingFound(r)}\n`);
       return 0;
     }
 

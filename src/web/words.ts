@@ -5,7 +5,7 @@ import type { Cause, Finding, Report, StepId } from '../check/run.ts';
 import type { Recipe } from '../fix/recipes.ts';
 import type { Stack } from '../fix/stack.ts';
 import { ANTHROPIC_EGRESS, HOSTS, type HostId } from '../hosts.ts';
-import { shareableText } from '../share.ts';
+import { askWebHost, shareableText } from '../share.ts';
 
 /** A message to send to someone else. */
 export interface Letter {
@@ -571,11 +571,9 @@ function letter(r: Report, to: string, ask: string, saw?: string): Letter {
 /** Everything passed, and it still does not connect: a block that this page cannot see. */
 export function hiddenBlock(r: Report): { text: string; letter?: Letter } {
   const host = HOSTS[r.host];
-  const u = new URL(r.url);
   if (!host.hosted) return { text: `${host.short} connects from your own computer, and this page does not. If it still fails, look for something on your computer or network that gets in the way, such as a VPN or an antivirus program. Restarting ${host.short} can help too.` };
-  const from = r.host === 'claude' ? `${ANTHROPIC_EGRESS} (Anthropic, the company behind Claude)` : `the addresses that OpenAI lists at ${host.egressUrl}`;
   return {
     text: `This page cannot test from ${host.short}'s own network. If ${host.short} still can't connect, a firewall at your web host may block that network. Send them this message.`,
-    letter: letter(r, TO.host, `${host.short} cannot connect to ${r.url}, although the same requests work from another network. Please look in your firewall and bot protection for blocked requests from ${from}, and let them through to that address and to ${u.origin}/.well-known/.`),
+    letter: letter(r, TO.host, askWebHost(r)),
   };
 }

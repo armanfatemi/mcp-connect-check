@@ -1,7 +1,7 @@
 // Reports meant to be pasted into an issue or sent to a colleague: secrets
 // removed, and a plain statement of which side to look at.
 import type { Finding, Report } from './check/run.ts';
-import { HOSTS } from './hosts.ts';
+import { ANTHROPIC_EGRESS, HOSTS } from './hosts.ts';
 import { OWN_FIELDS, Secrets, mapStrings } from './safe.ts';
 
 export type Side = 'server' | 'network' | 'host' | 'setup' | 'unknown';
@@ -17,8 +17,8 @@ export function likelySide(r: Report): { side: Side; label: string; text: string
   if (r.verdict === 'pass') {
     return {
       side: 'host',
-      label: `Probably ${name}`,
-      text: `Every step worked. If ${name} still cannot connect, the cause is probably on its side, or a block on its own IP addresses, which this tool cannot test.`,
+      label: HOSTS[r.host].hosted ? `A block that does not show here, or ${name}` : `Your computer, or ${name}`,
+      text: `Every step worked from here. ${notTested(r).text}`,
     };
   }
   const failing = r.findings.at(-1)!;
@@ -26,6 +26,21 @@ export function likelySide(r: Report): { side: Side; label: string; text: string
   return edge
     ? { side: 'network', label: 'Your network', text: 'Requests are stopped or changed before they reach your MCP server: look at DNS, TLS, redirects, firewall and CDN settings.' }
     : { side: 'server', label: 'Your server', text: 'The MCP server or its sign-in server gave an answer the host cannot work with.' };
+}
+
+/** What a check without a failure cannot rule out, and what to send to the web host about it. */
+export function notTested(r: Report): { text: string; message?: string } {
+  const { short: name, hosted } = HOSTS[r.host];
+  if (!hosted) return { text: `If ${name} still cannot connect, something on the computer it runs on may get in the way, such as a VPN or a company proxy, or the fault is in ${name}.` };
+  const text = `This does not prove that ${name} can connect: it uses its own network, and a firewall at your web host may block only that. No test from another place can see it.`;
+  // An address on this computer has no web host.
+  return new URL(r.url).protocol === 'https:' ? { text, message: `Hello,\n\n${askWebHost(r)}\n\nThank you.` } : { text };
+}
+
+export function askWebHost(r: Report): string {
+  const { short: name, egressUrl } = HOSTS[r.host];
+  const from = r.host === 'claude' ? `${ANTHROPIC_EGRESS} (Anthropic, the company behind Claude)` : `the addresses that OpenAI lists at ${egressUrl}`;
+  return shareableText(r.url, `${name} cannot connect to ${r.url}, although the same requests work from another network. Please look in your firewall and bot protection for blocked requests from ${from}, and let them through to that address and to ${new URL(r.url).origin}/.well-known/.`);
 }
 
 const SECRET_KEYS = 'code|code_verifier|state|token|access_token|refresh_token|id_token|client_secret|registration_access_token|password|api_?key|key|secret|session_?id';
@@ -151,6 +166,8 @@ export function shareableMarkdown(all: Report[]): string {
       }
       out.push('');
     }
+    const { message } = notTested(r);
+    if (r.verdict === 'pass' && message) out.push('A message for the web host:', '', ...message.split('\n').map((l) => (l ? `    ${l}` : '')), '');
     for (const n of r.notes) out.push(`Note: ${cell(n)}`, '');
   }
   out.push('Made with [mcp-connect-check](https://github.com/armanfatemi/mcp-connect-check). Known secret fields and key-like URL parts are removed; read it through before you post it.', '');

@@ -144,7 +144,7 @@ export function resultView(r: Report, entered: string, allowLocal: boolean): Res
     };
   }
   if (r.verdict === 'pass') {
-    return { ...common, title: `${name} can connect`, lead: 'Every step worked from here.', next: { title: 'Does it still fail?', ...hiddenBlock(r) } };
+    return { ...common, title: 'No problem found from here', lead: `Every step worked. That does not prove that ${name} can connect: see below what this page cannot test.`, next: { title: 'Does it still fail?', ...hiddenBlock(r) } };
   }
   if (!signIn) {
     return { ...common, title: 'No problem found so far', lead: 'The server uses an old way of connecting. It still works, but this page cannot test the rest of it. If you can, move to a newer version of the server.' };

@@ -674,3 +674,11 @@ step-by-step questions, so these were made without asking.
       with `--contact` how to reach whoever runs it.
     - Cloud Run takes the processor away between requests. The limits still end
       on time: we were let in again 10 minutes and 25 seconds after the start.
+45. **"No problems found" is not the end (2026-12-24).** An outside reviewer
+    looked at the 20 newest connection reports. Eight look like one web host's
+    firewall blocking Claude's addresses, which no test from another network can
+    see. Our result read as if the server were fine. Every run without a failure
+    now says what it does not prove. A run that got to the end also gives a
+    message for the web host, on the command line and in the report, as the web
+    page did before. The page no longer says "Claude can connect".
+    No more features after this until people who use the tool ask for them.

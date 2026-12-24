@@ -265,7 +265,7 @@ test('the loop goes from one problem to the next until the host connects', async
   const { code, out } = await play([a, b, ok], ['', '']);
   assert.equal(code, 0, out);
   assert.match(out, /Fixed/);
-  assert.match(out, /Claude can connect/);
+  assert.match(out, /Every step worked from here/);
 });
 
 test('the loop offers sign-in when it reaches the sign-in page', async () => {
@@ -328,5 +328,5 @@ test('after a sign-in, a warning about the sign-in page comes before "can connec
   let out = '';
   assert.equal(await fixLoop({ url: r.url, host: 'claude', stack: async () => ({ projects: [] }), check: async () => r, write: (s) => void (out += s) }), 0);
   assert.match(out, /the sign-in page may still stop Claude/);
-  assert.doesNotMatch(out, /Claude can connect/);
+  assert.doesNotMatch(out, /Every step worked from here/);
 });

@@ -68,6 +68,10 @@ as: Claude custom connector (claude.ai, Desktop, mobile, Cowork)
 Result: no problems found for Claude custom connector (claude.ai, Desktop, mobile, Cowork).
 ```
 
+"No problems found" does not prove that the host can connect. Claude and ChatGPT
+use their own networks, and a firewall at your web host may block only those.
+The run ends with a message about that, which you can send to your web host.
+
 ## In your browser
 
 `npx mcp-connect-check web` serves the check as a page at
