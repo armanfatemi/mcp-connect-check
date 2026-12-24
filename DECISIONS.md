@@ -217,11 +217,7 @@ step-by-step questions, so these were made without asking.
       closed to the internet can still answer the machine itself.
     - One worker thread per check. A server can send text that keeps a regular
       expression busy for minutes; a worker can be ended, and the page keeps
-<<<<<<< HEAD
       answering. A test does this with a worker that never returns.
-=======
-      answering. A test does this with a million slashes.
->>>>>>> origin/main
     - Discovery only (`noRegister`). A page for strangers should not create
       clients on sign-in servers.
     - With `--public-url` only ports 80, 443, 8080 and 8443 are checked, so the
@@ -229,7 +225,6 @@ step-by-step questions, so these were made without asking.
     - The page cannot see which SDK a server uses, so it lists the fix for each.
     - The script is a TypeScript file that `tsc` compiles with the rest, and the
       HTML and CSS are strings, so the package needs no other build step.
-<<<<<<< HEAD
 28. **Host facts compared again with docs and source (2026-12-23).** The check
     found no problem in several confirmed cases, and some host values were out
     of date. Each point was checked against the host's docs, its source code or
@@ -275,5 +270,3 @@ step-by-step questions, so these were made without asking.
     - Run read-only against 26 public vendor servers as Claude, ChatGPT and
       Codex. Claude's results did not change. One new failure: Codex with
       api.ahrefs.com, which codex#52997 reports for that same server.
-=======
->>>>>>> origin/main
