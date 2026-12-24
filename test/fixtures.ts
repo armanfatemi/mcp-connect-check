@@ -15,10 +15,12 @@ export interface Fixture {
   mcpPath?: string;
   /** Enter the URL as the bare origin (no trailing slash), as users type it. */
   enterBareOrigin?: boolean;
-  /** For a clean fixture: the one step allowed (and required) to warn. */
-  expectWarn?: StepId;
+  /** For a clean fixture: the steps allowed (and required) to warn. */
+  expectWarn?: StepId[];
   /** The failing or warning finding's summary must match. */
   expectText?: RegExp;
+  /** The run must stop at this step without failing. */
+  expectStop?: StepId;
   /** Fail if the run takes longer than this. */
   maxMs?: number;
 }
@@ -140,7 +142,8 @@ export const FIXTURES: Fixture[] = [
     name: 'resource in metadata differs by a trailing slash',
     faults: ['resourceMismatch'],
     host: 'claude',
-    expectFail: 'auth.resource',
+    expectFail: null,
+    expectWarn: ['auth.resource'],
     source: 'https://github.com/anthropics/claude-code/issues/52871',
   },
   {
@@ -179,17 +182,17 @@ export const FIXTURES: Fixture[] = [
     faults: ['noPkceAdvertised'],
     host: 'claude',
     expectFail: null,
-    expectWarn: 'auth.server',
+    expectWarn: ['auth.server'],
     source: 'https://login.microsoftonline.com/common/v2.0/.well-known/openid-configuration',
   },
-  { name: 'issuer differs only by a trailing slash (accepted by the official SDKs)', faults: ['issuerTrailingSlash'], host: 'claude', expectFail: null, expectWarn: 'auth.server', source: '-' },
+  { name: 'issuer differs only by a trailing slash (accepted by the official SDKs)', faults: ['issuerTrailingSlash'], host: 'claude', expectFail: null, expectWarn: ['auth.server'], source: '-' },
   { name: 'healthy server that leaves SSE streams open', faults: ['sseHoldOpen'], auth: false, host: 'claude', expectFail: null, source: '-', maxMs: 3000 },
   {
     name: 'same-host redirect /mcp -> /mcp/',
     faults: ['redirectSameHost'],
     host: 'claude',
     expectFail: null,
-    expectWarn: 'reach',
+    expectWarn: ['reach'],
     source: 'https://claude.com/docs/connectors/building/troubleshooting',
   },
   {
@@ -198,7 +201,7 @@ export const FIXTURES: Fixture[] = [
     auth: false,
     host: 'claude',
     expectFail: null,
-    expectWarn: 'capabilities',
+    expectWarn: ['capabilities'],
     source: 'https://github.com/tableau/tableau-mcp/issues/1326',
   },
   {
@@ -239,5 +242,55 @@ export const FIXTURES: Fixture[] = [
     expectFail: 'transport',
     expectText: /protocol version/i,
     source: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning',
+  },
+  // Added after checking about 150 public servers (DECISIONS.md, entry 26).
+  {
+    name: 'resource is the origin, without the MCP path',
+    faults: ['resourceOriginOnly'],
+    host: 'claude',
+    expectFail: null,
+    expectWarn: ['auth.resource'],
+    expectText: /shorter path/,
+    source: 'https://github.com/anthropics/claude-ai-mcp/issues/1407',
+  },
+  { name: 'resource names a different server', faults: ['resourceOtherHost'], host: 'claude', expectFail: 'auth.resource', source: '-' },
+  { name: 'resource names a different server, SDK-based host', faults: ['resourceOtherHost'], host: 'cursor', expectFail: 'auth.resource', source: '-' },
+  {
+    name: 'no resource metadata, but sign-in metadata at the MCP origin',
+    faults: ['metadataAtOriginOnly'],
+    host: 'claude',
+    expectFail: null,
+    expectWarn: ['auth.challenge', 'auth.resource'],
+    source: 'https://claude.com/docs/connectors/building/troubleshooting',
+  },
+  { name: 'initialize is open, sign-in starts at tools/list', faults: ['signInAtToolsList'], host: 'claude', expectFail: null, source: 'https://claude.com/docs/connectors/building/lazy-authentication' },
+  {
+    name: 'a JSON error that is not JSON-RPC',
+    faults: ['plainJsonError'],
+    host: 'claude',
+    expectFail: 'transport',
+    expectText: /got HTTP 404/,
+    source: '-',
+  },
+  { name: 'the URL is a web page', faults: ['webPage'], host: 'claude', expectFail: 'transport', expectText: /web page/, source: '-' },
+  {
+    name: 'legacy SSE server behind sign-in, URL ending in /sse',
+    faults: ['sseBehindSignIn'],
+    mcpPath: '/sse',
+    host: 'claude',
+    expectFail: null,
+    expectStop: 'transport',
+    expectText: /Legacy HTTP\+SSE/,
+    source: 'https://claude.com/docs/connectors/custom/add-unlisted',
+  },
+  {
+    name: 'resources/templates/list answers 401 with a plain JSON error',
+    faults: ['resourceTemplatesUnauthorized'],
+    auth: false,
+    host: 'claude',
+    expectFail: null,
+    expectWarn: ['capabilities'],
+    expectText: /HTTP 401/,
+    source: 'https://github.com/tableau/tableau-mcp/issues/1326',
   },
 ];

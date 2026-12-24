@@ -78,6 +78,11 @@ export const SOURCES = {
     'https://github.com/anthropics/claude-code/issues/52871',
     'resource parameter differs by a trailing slash; Entra rejects with AADSTS9010010.',
   ),
+  resourceOriginOnly: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1407',
+    'Metadata says resource is the origin, the connector URL has a path. Claude read it and sign-in went as far as an authorization code; the token exchange then failed, cause not confirmed.',
+    '2026-12-23',
+  ),
   hardcodedAuthorize: S(
     'https://github.com/anthropics/claude-ai-mcp/issues/962',
     'Sign-in opens <host>/authorize instead of the advertised authorization_endpoint (404).',
@@ -120,6 +125,7 @@ export type SourceKey = keyof typeof SOURCES;
 export const DOCS = {
   claudeAuth: 'https://claude.com/docs/connectors/building/authentication',
   claudeTroubleshooting: 'https://claude.com/docs/connectors/building/troubleshooting',
+  claudeLazyAuth: 'https://claude.com/docs/connectors/building/lazy-authentication',
   claudeAddUnlisted: 'https://claude.com/docs/connectors/custom/add-unlisted',
   claudeIps: 'https://platform.claude.com/docs/en/api/ip-addresses',
   chatgptAuth: 'https://developers.openai.com/apps-sdk/build/auth',
