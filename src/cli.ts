@@ -7,7 +7,7 @@ import { HOSTS, type HostId } from './hosts.ts';
 import { runCheck, type Report } from './check/run.ts';
 import { explain } from './explain.ts';
 import { fixLoop } from './fix/loop.ts';
-import { detectEdge, detectIdp, detectProject } from './fix/stack.ts';
+import { detectStack } from './fix/stack.ts';
 import { terminalLogin } from './login.ts';
 import { formatSummary, formatText } from './report.ts';
 import { shareableHtml, shareableMarkdown } from './share.ts';
@@ -93,7 +93,7 @@ async function runFix(entered: string | undefined, host: HostId, timeoutMs: numb
     url,
     host,
     check: (login) => runCheck(url, { host, timeoutMs, allowLocal, login: login ? terminalLogin() : undefined }),
-    stack: async (r) => ({ edge: detectEdge(r.facts?.headers ?? {}), idp: detectIdp(r.facts?.issuer), projects: await detectProject(process.cwd()) }),
+    stack: (r) => detectStack(r, process.cwd()),
     write: (s) => void process.stdout.write(s),
     ask: tty ? ask : undefined,
     agent: hasClaude ? claudeCode : undefined,

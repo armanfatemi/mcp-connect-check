@@ -1,7 +1,8 @@
 // Work out what the server is built with: from its response headers, its
 // sign-in server's address, and the project files in the current folder.
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { Report } from '../check/run.ts';
 
 export type Edge = 'cloudflare' | 'aws' | 'vercel' | 'nginx';
 export type Idp = 'auth0' | 'keycloak' | 'entra' | 'workos' | 'clerk';
@@ -17,6 +18,7 @@ export interface Stack {
   edge?: Edge;
   idp?: Idp;
   projects: Project[];
+  wordpress?: boolean;
 }
 
 export function detectEdge(h: Record<string, string>): Edge | undefined {
@@ -37,6 +39,24 @@ export function detectIdp(issuer: string | undefined): Idp | undefined {
   if (hostname.endsWith('.clerk.accounts.dev')) return 'clerk';
   if (/\/realms\/[^/]+/.test(pathname)) return 'keycloak';
   return undefined;
+}
+
+/** From the REST API link WordPress sends, or a REST API address: error pages and some plugins leave the link out. */
+export function detectWordPress(h: Record<string, string>, url: string): boolean {
+  if (/rel="https:\/\/api\.w\.org\/"/.test(h.link ?? '')) return true;
+  const u = new URL(url);
+  return /\/wp-json(\/|$)/.test(u.pathname) || u.searchParams.has('rest_route');
+}
+
+export async function detectStack(r: Report, dir: string): Promise<Stack> {
+  const headers = r.facts?.headers ?? {};
+  const inSite = () => Promise.any(['wp-config.php', 'wp-content'].map((f) => access(path.join(dir, f)))).then(() => true, () => false);
+  return {
+    edge: detectEdge(headers),
+    idp: detectIdp(r.facts?.issuer),
+    projects: await detectProject(dir),
+    wordpress: detectWordPress(headers, r.url) || (await inSite()),
+  };
 }
 
 export async function detectProject(dir: string): Promise<Project[]> {

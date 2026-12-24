@@ -81,6 +81,8 @@ address of your sign-in server. It has specific fixes for:
 
 - **SDKs:** the MCP TypeScript SDK (v1, v2), the MCP Python SDK (1.x, 2.x) and FastMCP
 - **Firewalls and proxies:** Cloudflare, AWS WAF, Vercel, LiteSpeed's CAPTCHA and nginx
+- **WordPress:** the official MCP Adapter and MCP plugins, on Apache, nginx or LiteSpeed: lost
+  `Authorization` headers, a blocked `/.well-known/`, permalinks, a closed REST API, no OAuth
 - **Sign-in servers:** Auth0, Keycloak, Microsoft Entra, WorkOS AuthKit and Clerk
 
 For anything else you get general advice.
@@ -163,6 +165,7 @@ node src/cli.ts <url>    # run from source
 node scripts/demo.ts blockHostUserAgent   # run the CLI against one fixture
 node scripts/errors-doc.ts   # rebuild docs/errors.md and the table above from src/errors.ts
 node scripts/verify-recipes.ts   # run the fix recipes against the real SDKs and nginx
+node scripts/verify-wordpress.ts # run the WordPress recipes against real sites in Docker
 node scripts/capture.ts  # re-record examples/ (set INSPECTOR_BIN for the Inspector)
 ```
 

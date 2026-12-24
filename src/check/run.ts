@@ -205,7 +205,7 @@ function authHeaders(c: Ctx): Record<string, string> {
 
 /** Response headers that show what runs in front of the server. */
 function noteHeaders(c: Ctx, r: HttpResult): void {
-  for (const [k, v] of r.headers) if (/^(server|via|x-powered-by|cf-ray|x-vercel-|x-amz|x-cache)/.test(k)) c.headers[k] = v;
+  for (const [k, v] of r.headers) if (/^(server|via|link|x-powered-by|cf-ray|x-vercel-|x-amz|x-cache)/.test(k)) c.headers[k] = v;
 }
 
 function describe(r: HttpResult): string {

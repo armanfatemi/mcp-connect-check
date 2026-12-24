@@ -2,7 +2,7 @@
 // text: the page never treats any of it as HTML.
 import type { Cause, Finding, Report, Status, StepId } from '../check/run.ts';
 import { recipesFor, type Recipe } from '../fix/recipes.ts';
-import { detectEdge, detectIdp, type ProjectKind } from '../fix/stack.ts';
+import { detectEdge, detectIdp, detectWordPress, type ProjectKind } from '../fix/stack.ts';
 import { HOSTS, type HostId } from '../hosts.ts';
 import { likelySide, shareableMarkdown } from '../share.ts';
 
@@ -98,10 +98,10 @@ const TITLES: Partial<Record<Cause, (name: string) => string>> = {
 const SDKS: ProjectKind[] = ['ts-v2', 'ts-v1', 'python-v2', 'python-v1', 'fastmcp'];
 
 function advice(f: Finding, r: Report): Advice {
-  const stack = { edge: detectEdge(r.facts?.headers ?? {}), idp: detectIdp(r.facts?.issuer), projects: [] };
+  const stack = { edge: detectEdge(r.facts?.headers ?? {}), idp: detectIdp(r.facts?.issuer), projects: [], wordpress: detectWordPress(r.facts?.headers ?? {}, r.url) };
   const recipes = recipesFor({ finding: f, report: r, stack });
   const known = new Set(recipes.map((x) => x.title));
-  const perSdk = SDKS.flatMap((kind) => recipesFor({ finding: f, report: r, stack: { ...stack, projects: [{ kind, file: '' }] } })).filter((x) => !known.has(x.title));
+  const perSdk = (stack.wordpress ? [] : SDKS).flatMap((kind) => recipesFor({ finding: f, report: r, stack: { ...stack, projects: [{ kind, file: '' }] } })).filter((x) => !known.has(x.title));
   return {
     title: (f.cause && TITLES[f.cause]?.(HOSTS[r.host].short)) ?? `It stops at this step: ${label(f.step, r.host)}.`,
     saw: f.summary,
