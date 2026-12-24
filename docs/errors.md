@@ -26,6 +26,8 @@ Messages:
 - [Server not responding](#server-not-responding)
 - [Error POSTing to endpoint: Bad Gateway](#error-posting-to-endpoint-bad-gateway)
 - [Incompatible auth server: does not support dynamic client registration](#incompatible-auth-server-does-not-support-dynamic-client-registration)
+- [connected · tools fetch failed](#connected--tools-fetch-failed)
+- [tool parameters array type must have items](#tool-parameters-array-type-must-have-items)
 - [MCP startup failed: handshaking with MCP server failed](#mcp-startup-failed-handshaking-with-mcp-server-failed)
 - [MCP server \[url\] does not implement OAuth](#mcp-server-url-does-not-implement-oauth)
 
@@ -132,11 +134,12 @@ If nothing is found, put the relay in between to see which side stops: npx mcp-c
 
 **Likely causes:**
 
-1. The sign-in server refused the registration: too many requests (429), sign-up by apps is not open to everyone (Salesforce), or it lists settings that it then does not accept. *(confirmed in 6 reports: [claude-ai-mcp#413](https://github.com/anthropics/claude-ai-mcp/issues/413), [claude-ai-mcp#436](https://github.com/anthropics/claude-ai-mcp/issues/436), [claude-ai-mcp#794](https://github.com/anthropics/claude-ai-mcp/issues/794), [claude-ai-mcp#983](https://github.com/anthropics/claude-ai-mcp/issues/983), [claude-ai-mcp#1043](https://github.com/anthropics/claude-ai-mcp/issues/1043), [claude-ai-mcp#1114](https://github.com/anthropics/claude-ai-mcp/issues/1114))*
+1. The sign-in server refused the registration: too many requests (429), or sign-up by apps is not open to everyone (Salesforce). *(confirmed in 5 reports: [claude-ai-mcp#413](https://github.com/anthropics/claude-ai-mcp/issues/413), [claude-ai-mcp#436](https://github.com/anthropics/claude-ai-mcp/issues/436), [claude-ai-mcp#794](https://github.com/anthropics/claude-ai-mcp/issues/794), [claude-ai-mcp#983](https://github.com/anthropics/claude-ai-mcp/issues/983), [claude-ai-mcp#1114](https://github.com/anthropics/claude-ai-mcp/issues/1114))*
 2. The address is not an MCP endpoint: the path (often /mcp) is missing, or it is an ordinary web page. Such a server may need no sign-in at all. The check looks for the right address on the same site and names it if it finds one. *(confirmed in 5 reports: [claude-ai-mcp#402](https://github.com/anthropics/claude-ai-mcp/issues/402), [claude-ai-mcp#425](https://github.com/anthropics/claude-ai-mcp/issues/425), [claude-ai-mcp#426](https://github.com/anthropics/claude-ai-mcp/issues/426), [claude-ai-mcp#489](https://github.com/anthropics/claude-ai-mcp/issues/489), [claude-ai-mcp#1017](https://github.com/anthropics/claude-ai-mcp/issues/1017))*
 3. The /.well-known/ documents are missing, are not JSON, or name a different server than the address you entered. *(confirmed in 5 reports: [claude-ai-mcp#430](https://github.com/anthropics/claude-ai-mcp/issues/430), [claude-ai-mcp#466](https://github.com/anthropics/claude-ai-mcp/issues/466), [claude-ai-mcp#560](https://github.com/anthropics/claude-ai-mcp/issues/560), [claude-ai-mcp#565](https://github.com/anthropics/claude-ai-mcp/issues/565), [claude-ai-mcp#766](https://github.com/anthropics/claude-ai-mcp/issues/766))*
 4. Claude could not connect to the server at all. Registration is only the last thing it tried. *(confirmed in 3 reports: [claude-ai-mcp#435](https://github.com/anthropics/claude-ai-mcp/issues/435), [claude-ai-mcp#457](https://github.com/anthropics/claude-ai-mcp/issues/457), [claude-ai-mcp#724](https://github.com/anthropics/claude-ai-mcp/issues/724))*
 5. A firewall or hosting platform answers 403 to Claude, including on the registration request. *(confirmed in 2 reports: [claude-ai-mcp#594](https://github.com/anthropics/claude-ai-mcp/issues/594), [claude-ai-mcp#824](https://github.com/anthropics/claude-ai-mcp/issues/824))*
+6. The sign-in server lists client_secret_post in token_endpoint_auth_methods_supported, so Claude registers with it, but the server registers only clients without a secret. List only "none", or accept the method. *(confirmed in 2 reports: [claude-ai-mcp#1043](https://github.com/anthropics/claude-ai-mcp/issues/1043), [ai-budget-assistant#931](https://github.com/micode-ai/ai-budget-assistant/issues/931))*
 
 **What it does not tell you:** It does not say that registration is the problem. Claude also tries to register when it found no sign-in details at all, and then shows this message.
 
@@ -211,7 +214,8 @@ If nothing is found, test from Google Cloud, the network Claude connects from: n
 **Likely causes:**
 
 1. The client ID entered in the connector may not be used for this server. One Microsoft Dataverse connector used an ID that belongs to another Microsoft connector; registering its own Entra app fixed it. The page itself showed "Couldn't reach" there; this text was in the answer behind it. *(confirmed in 1 report: [claude-ai-mcp#1255](https://github.com/anthropics/claude-ai-mcp/issues/1255))*
-2. The request from Claude never reached the server, for example because the web host blocks some of its addresses. *(not confirmed in a report we read; reported for a WordPress site in claude-ai-mcp#1453, which is still open)*
+2. The sign-in server lists client_secret_post, and then refuses to register Claude with it. Claude Code still connects, because it asks for no secret. *(confirmed in 1 report: <https://github.com/memroot/plugins/issues/15>)*
+3. The request from Claude never reached the server, for example because the web host blocks some of its addresses. *(not confirmed in a report we read; reported for a WordPress site in claude-ai-mcp#1453, which is still open)*
 
 **What it does not tell you:** It gives no reason. In Claude on the web, the answer to the start-auth request in your browser's network tab has an error_code that says more.
 
@@ -342,6 +346,53 @@ npx mcp-connect-check fix URL --host claude-code
 For Codex, use --host codex. When you have a client ID, add --client-id to test it. If it is not your server, look in its documentation for a client ID or an access token.
 
 **Seen in:** [claude-code#18009](https://github.com/anthropics/claude-code/issues/18009), [claude-code#3433](https://github.com/anthropics/claude-code/issues/3433), [codex#15818](https://github.com/openai/codex/issues/15818), <https://code.claude.com/docs/en/mcp>. **Docs:** <https://code.claude.com/docs/en/mcp>, <https://learn.chatgpt.com/docs/extend/mcp>. Read on 2026-12-23.
+
+## connected · tools fetch failed
+
+**Shown by:** Claude Code
+
+**When:** In /mcp, next to a server, often right after "Authentication successful". The tools are missing, and calls ask you to sign in again.
+
+**Likely causes:**
+
+1. Google's Workspace MCP servers (Gmail, Calendar, Drive and others) answer 401 invalid_token to clients without this setting. In the Google Cloud console, open the client, tick "Use this client for an AI-powered agent", save, and sign in again. *(confirmed in 1 report: [claude-code#112640](https://github.com/anthropics/claude-code/issues/112640))*
+2. The server answers tools/list with the tools, but with an HTTP error status, and Claude Code throws them away. Google does this with 403 while the MCP API is not enabled in your Google Cloud project, or the project is not in the preview program that a server needs. *(confirmed in 1 report: [claude-code#112072](https://github.com/anthropics/claude-code/issues/112072))*
+
+**What it does not tell you:** It does not give the HTTP status. It does not say that you have to sign in again, although a tool call may ask for that.
+
+**Run this next:**
+
+```sh
+npx mcp-connect-check URL --host claude-code --login
+```
+
+For a server that needs a client ID, such as those of Google, add --client-id. The check shows which status the tool list came with.
+
+**Seen in:** [claude-code#112640](https://github.com/anthropics/claude-code/issues/112640), [claude-code#112072](https://github.com/anthropics/claude-code/issues/112072). **Docs:** <https://developers.google.com/workspace/guides/configure-mcp-servers>, <https://code.claude.com/docs/en/mcp>. Read on 2026-12-24.
+
+## tool parameters array type must have items
+
+> Failed to validate tool [name]: Error: tool parameters array type must have items
+
+**Shown by:** VS Code (Copilot chat)
+
+**When:** In chat, once the server has started and its tools were found. In some versions no message works while the server is on, not even one that has nothing to do with it.
+
+**Likely causes:**
+
+1. A parameter of the tool is declared as {"type": "array"} without "items". Add what the array holds, for example "items": {"type": "string"}. If the server is not yours, turn the named tool off in the tool picker, or update VS Code: 1.148 and later handle it better. *(confirmed in 3 reports: [vscode#325618](https://github.com/microsoft/vscode/issues/325618), [cms#20329](https://github.com/craftcms/cms/issues/20329), [godot-mcp#31](https://github.com/tugcantopaloglu/godot-mcp/issues/31))*
+
+**What it does not tell you:** It names one tool, but there can be more. The connection and the sign-in are fine.
+
+**Run this next:**
+
+```sh
+npx mcp-connect-check URL --host vscode
+```
+
+If the server needs sign-in, add --login: the tools are only visible after it.
+
+**Seen in:** [vscode#325618](https://github.com/microsoft/vscode/issues/325618), [cms#20329](https://github.com/craftcms/cms/issues/20329). **Docs:** <https://code.visualstudio.com/api/extension-guides/ai/mcp>. Read on 2026-12-24.
 
 ## MCP startup failed: handshaking with MCP server failed
 

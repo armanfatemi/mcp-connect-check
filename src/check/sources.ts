@@ -213,6 +213,41 @@ export const SOURCES = {
     'Claude tries to register with a Salesforce sandbox, which answers 401 invalid_client. A collaborator: Salesforce has no open registration, enter the Consumer Key as client ID.',
     '2026-12-24',
   ),
+  methodRefused: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1043',
+    'The sign-in server lists client_secret_post and registers public clients only. A collaborator, from the trace: Claude registered with that method because it is listed, and was refused.',
+    '2026-12-24',
+  ),
+  methodRefusedToo: S(
+    'https://github.com/memroot/plugins/issues/15',
+    'The same with claude.ai: 400 for client_secret_post, 201 for none. The operator took the secret methods out of the metadata, and says that Claude then connects.',
+    '2026-12-24',
+  ),
+  googleAgentClient: S(
+    'https://github.com/anthropics/claude-code/issues/112640',
+    'Google\'s MCP servers answer 401 invalid_token after a good sign-in. "Use this client for an AI-powered agent" fixed it for two people, one of them on claude.ai.',
+    '2026-12-24',
+  ),
+  toolsWithErrorStatus: S(
+    'https://github.com/anthropics/claude-code/issues/112072',
+    'Google answers HTTP 403 with a whole tools/list result while the MCP API is not enabled. Claude Code throws the list away. Enabling the APIs and joining the preview fixed it (reporter).',
+    '2026-12-24',
+  ),
+  schemaNotObject: S(
+    'https://github.com/anthropics/claude-code/issues/88049',
+    'One tool with anyOf and no type at the top level hid all 123 tools; adding "type": "object" brought them back. A collaborator: since 2.1.341 only that tool is left out.',
+    '2026-12-24',
+  ),
+  schemaPythonClient: S(
+    'https://github.com/modelcontextprotocol/python-sdk/issues/4149',
+    'list_tools() of the Python SDK 2 fails for the whole server when one inputSchema has another type than object. Repeated by two others.',
+    '2026-12-24',
+  ),
+  schemaNoItems: S(
+    'https://github.com/microsoft/vscode/issues/325618',
+    'One array parameter without items stops Copilot chat with "tool parameters array type must have items", seen with Dataverse and Kit. Milder since VS Code 1.148 (member).',
+    '2026-12-24',
+  ),
 } as const satisfies Record<string, Source>;
 
 /** The issue threads behind each step, cited when a finding names none of its own. */
@@ -257,6 +292,8 @@ export const DOCS = {
   specOldTransport: 'https://modelcontextprotocol.io/specification/2024-11-05/basic/transports',
   specModernTransport: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http',
   specVersioning: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning',
+  specTools: 'https://modelcontextprotocol.io/specification/2025-11-25/server/tools',
+  googleWorkspaceMcp: 'https://developers.google.com/workspace/guides/configure-mcp-servers',
   rfc9728: 'https://www.rfc-editor.org/rfc/rfc9728',
   rfc8414: 'https://www.rfc-editor.org/rfc/rfc8414',
   rfc9207: 'https://www.rfc-editor.org/rfc/rfc9207',

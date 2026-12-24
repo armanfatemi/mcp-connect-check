@@ -64,6 +64,12 @@ export function isMicrosoft(url: unknown): boolean {
   return /(^|\.)(login\.(microsoftonline\.(com|de|us)|partner\.microsoftonline\.cn|microsoft\.com|windows\.net)|sts\.windows\.net)$/.test(new URL(url).hostname);
 }
 
+/** The setting in the Google Cloud console, in Google's words. */
+export const GOOGLE_AGENT = 'Use this client for an AI-powered agent';
+
+/** Google's own MCP servers, such as gmailmcp.googleapis.com. */
+export const isGoogleApi = (url: URL): boolean => url.hostname.endsWith('.googleapis.com');
+
 /** Whether the token can be read by a server that expects a JWT. Encrypted ones (five parts) count too. */
 export function isJwt(token: string): boolean {
   const parts = token.split('.');

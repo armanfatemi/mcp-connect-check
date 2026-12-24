@@ -16,6 +16,12 @@ export type Fault =
   | 'redirectNotAllowlisted' // only one fixed https redirect allowed (claude-code#91846, Cursor forum)
   | 'toolsListHangs' // initialize OK, tools/list never answers (claude-ai-mcp#1214)
   | 'noRegistration' // no registration_endpoint and no CIMD support (claude-ai-mcp#1212, #705)
+  | 'noCimd' // no client ID metadata documents, so hosts register
+  | 'registersPublicOnly' // with noCimd: /register refuses the client_secret_post that the metadata lists (claude-ai-mcp#1043)
+  | 'registersSecretOnly' // with noCimd: /register refuses clients without a secret
+  | 'toolsListForbidden' // the whole tool list, with HTTP 403 (claude-code#112072)
+  | 'toolNotObject' // one tool has anyOf and no type at the top level (claude-code#88049)
+  | 'toolNoItems' // one tool has an array parameter without items (vscode#325618)
   | 'registrationClosed' // /register answers 401 to everyone (Salesforce, claude-ai-mcp#1114)
   | 'secretBasicOnly' // lists and accepts only client_secret_basic (claude-ai-mcp#667)
   | 'echoSecret' // the token endpoint fails and repeats what it was sent
@@ -160,6 +166,9 @@ const TOOLS = [
     annotations: { readOnlyHint: true },
   },
 ];
+
+const UNION_TOOL = { name: 'find', description: 'Finds by ID or name.', inputSchema: { anyOf: [{ type: 'object', properties: { id: { type: 'string' } } }, { type: 'object', properties: { name: { type: 'string' } } }] } };
+const ARRAY_TOOL = { name: 'remove', description: 'Removes rows.', inputSchema: { type: 'object', properties: { rows: { type: 'array' } } } };
 
 const MODERN = '2026-07-28'; // no handshake: each request carries its version, in a header and in _meta
 const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
@@ -336,7 +345,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         if (!faults.has('noPkceAdvertised')) meta.code_challenge_methods_supported = ['S256'];
         if (!faults.has('noRegistration')) {
           meta.registration_endpoint = `${base}/register`;
-          if (!faults.has('registrationClosed')) meta.client_id_metadata_document_supported = true;
+          if (!faults.has('registrationClosed') && !faults.has('noCimd')) meta.client_id_metadata_document_supported = true;
         }
         return json(200, meta);
       }
@@ -347,6 +356,8 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         if (faults.has('registrationClosed')) return json(401, { error: 'invalid_client', error_description: 'invalid client credentials' });
         if (faults.has('registrationBroken')) return json(500, { error: 'server_error', error_description: 'database unavailable' });
         const b = (body ?? {}) as { redirect_uris?: string[]; token_endpoint_auth_method?: string };
+        const wantsSecret = !!b.token_endpoint_auth_method && b.token_endpoint_auth_method !== 'none';
+        if (faults.has(wantsSecret ? 'registersPublicOnly' : 'registersSecretOnly')) return json(400, { error: 'invalid_client_metadata', error_description: `token_endpoint_auth_method '${b.token_endpoint_auth_method}' is not supported` });
         const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris : [];
         if (uris.length === 0) return json(400, { error: 'invalid_redirect_uri', error_description: 'redirect_uris required' });
         const bad = uris.filter((u) => !redirectAllowed(u));
@@ -601,6 +612,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           sessions.add(sid);
           headers['mcp-session-id'] = sid;
         }
+        if (msg.method === 'tools/list' && faults.has('toolsListForbidden')) return json(403, reply);
         if (faults.has('sseHoldOpen')) {
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', ...headers });
           res.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
@@ -643,7 +655,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       case 'ping':
         return ok({});
       case 'tools/list':
-        return ok({ tools: TOOLS });
+        return ok({ tools: [...TOOLS, ...(faults.has('toolNotObject') ? [UNION_TOOL] : []), ...(faults.has('toolNoItems') ? [ARRAY_TOOL] : [])] });
       case 'tools/call': {
         const p = msg.params as { name?: string; arguments?: Record<string, unknown> };
         if (p?.name === 'echo') return ok({ content: [{ type: 'text', text: String(p.arguments?.text ?? '') }] });

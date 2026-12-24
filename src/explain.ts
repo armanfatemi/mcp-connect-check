@@ -4,7 +4,7 @@ import { ERRORS, type KnownError, type LikelyCause } from './errors.ts';
 import { wrap } from './report.ts';
 import { findMatches } from './web/match.ts';
 
-const OWNER: Record<string, string> = { 'claude-ai-mcp': 'anthropics', 'claude-code': 'anthropics', codex: 'openai' };
+const OWNER: Record<string, string> = { 'claude-ai-mcp': 'anthropics', 'claude-code': 'anthropics', codex: 'openai', vscode: 'microsoft', cms: 'craftcms', 'godot-mcp': 'tugcantopaloglu', 'ai-budget-assistant': 'micode-ai' };
 
 /** "claude-ai-mcp#1320" to its address. A full URL stays as it is. */
 export function issueUrl(ref: string): string {

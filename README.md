@@ -27,12 +27,14 @@ causes, with sources.
 | [Couldn't register with \[name\]'s sign-in service](docs/errors.md#couldnt-register-with-names-sign-in-service) | registration refused or rate limited; address is not the MCP endpoint; sign-in documents missing or wrong | `fix URL` |
 | [The sign-in service for \[name\] turned down Claude's request to connect](docs/errors.md#the-sign-in-service-for-name-turned-down-claudes-request-to-connect) | scopes the sign-in server refuses; an admin has to allow Claude | `URL --login` |
 | [Couldn't find \[name\]'s sign-in configuration](docs/errors.md#couldnt-find-names-sign-in-configuration) | issuer does not match its address; Claude's request never arrived | `fix URL` |
-| [Couldn't start sign-in](docs/errors.md#couldnt-start-sign-in) | client ID not allowed; Claude's request never arrived | `fix URL` |
+| [Couldn't start sign-in](docs/errors.md#couldnt-start-sign-in) | client ID not allowed; a listed sign-in method is refused; Claude's request never arrived | `fix URL` |
 | [Claude couldn't complete the connection to \[name\]](docs/errors.md#claude-couldnt-complete-the-connection-to-name) | code exchange fails | `URL --login` |
 | [The sign-in service for \[name\] had a problem](docs/errors.md#the-sign-in-service-for-name-had-a-problem) | token endpoint fails | `URL --login` |
 | [Server not responding](docs/errors.md#server-not-responding) | server refuses the token; trycloudflare.com address; a fault that went away | `URL --login` |
 | [Error POSTing to endpoint: Bad Gateway](docs/errors.md#error-posting-to-endpoint-bad-gateway) | call lost before your server; fault on Claude's side | `URL --from-cloud` |
 | [Incompatible auth server: does not support dynamic client registration](docs/errors.md#incompatible-auth-server-does-not-support-dynamic-client-registration) | server needs a client ID or token from you; your token was refused | `fix URL --host claude-code` |
+| [connected · tools fetch failed](docs/errors.md#connected--tools-fetch-failed) | Google client not marked for AI agents; tool list sent with an error status | `URL --host claude-code --login` |
+| [tool parameters array type must have items](docs/errors.md#tool-parameters-array-type-must-have-items) | an array parameter without items | `URL --host vscode` |
 | [MCP startup failed: handshaking with MCP server failed](docs/errors.md#mcp-startup-failed-handshaking-with-mcp-server-failed) | OpenAI's own server (codex_apps); server does not answer 202; antivirus reads HTTPS | `fix URL --host codex` |
 | [MCP server \[url\] does not implement OAuth](docs/errors.md#mcp-server-url-does-not-implement-oauth) | firewall blocks ChatGPT; server has no sign-in; sign-in documents missing | `fix URL --host chatgpt` |
 | [It works in Claude Code but not in claude.ai](docs/errors.md#it-works-in-claude-code-but-not-in-claudeai) | firewall blocks Claude; hostname not public; scopes the sign-in server refuses | `fix URL` |

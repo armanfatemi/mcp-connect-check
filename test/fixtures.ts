@@ -350,6 +350,17 @@ export const FIXTURES: Fixture[] = [
   { name: 'sign-in page on another origin, for a host without that rule', faults: ['authorizeOtherOrigin', 'noIssParam'], host: 'claude', expectFail: null, source: '-' },
   { name: 'token endpoint takes only private_key_jwt', faults: ['cimdJwtOnly'], host: 'chatgpt', expectFail: null, expectStop: 'token', source: 'https://developers.openai.com/plugins/build/auth' },
   { name: 'endpoints without a hostname in the metadata', faults: ['relativeEndpoints'], host: 'codex', expectFail: 'auth.server', expectText: /incomplete address for authorization_endpoint/, source: '-' },
+  // Added from the reports of December 2026 (DECISIONS.md, entry 42).
+  { name: 'lists client_secret_post, and registers public clients only', faults: ['noCimd', 'registersPublicOnly'], host: 'claude', expectFail: 'register', expectText: /lists "client_secret_post", but refuses/, source: 'https://github.com/anthropics/claude-ai-mcp/issues/1043' },
+  { name: 'the same, for a host that registers without a secret', faults: ['noCimd', 'registersPublicOnly'], host: 'claude-code', expectFail: null, source: '-' },
+  { name: 'registers clients with and without a secret', faults: ['noCimd'], host: 'claude', expectFail: null, source: '-' },
+  { name: 'registers only clients with a secret, as Claude asks for', faults: ['noCimd', 'registersSecretOnly'], host: 'claude', expectFail: null, expectStop: 'redirect', expectText: /only as a client with a secret/, source: '-' },
+  { name: 'does not list client_secret_post, so Claude does not ask for it', faults: ['noCimd', 'registersPublicOnly', 'secretBasicOnly'], host: 'claude', expectFail: null, source: '-' },
+  ...(['claude', 'claude-code', 'chatgpt'] as const).map((host): Fixture => ({ name: 'the whole tool list with HTTP 403', faults: ['toolsListForbidden'], host, expectFail: 'tools.list', expectText: /2 tools, but with HTTP 403/, source: 'https://github.com/anthropics/claude-code/issues/112072' })),
+  { name: 'reads the token only at tools/list, and refuses it', faults: ['signInAtToolsList', 'tokenRefusedAtMcp'], host: 'claude', expectFail: 'tools.list', expectText: /tools\/list refuses the token/, source: 'https://github.com/anthropics/claude-code/issues/112640' },
+  { name: 'one tool without "type": "object"', faults: ['toolNotObject'], host: 'claude-code', expectFail: null, expectWarn: ['tools.list'], expectText: /3 tools, but the inputSchema of "find"/, source: 'https://github.com/anthropics/claude-code/issues/88049' },
+  { name: 'one array parameter without items', faults: ['toolNoItems'], auth: false, host: 'vscode', expectFail: null, expectWarn: ['tools.list'], expectText: /"remove" has an array parameter/, source: 'https://github.com/microsoft/vscode/issues/325618' },
+  { name: 'one array parameter without items, for a host that takes it', faults: ['toolNoItems'], auth: false, host: 'claude', expectFail: null, source: '-' },
   // Added with server/discover (DECISIONS.md, entry 32). What Claude Code does was seen by running it.
   { name: 'only 2026-07-28, no sign-in', faults: ['modernOnly'], auth: false, host: 'claude-code', expectFail: null, source: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning' },
   { name: 'only 2026-07-28, with sign-in', faults: ['modernOnly'], host: 'claude-code', expectFail: null, source: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning' },

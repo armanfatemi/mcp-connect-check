@@ -425,7 +425,7 @@ step-by-step questions, so these were made without asking.
       real provider, because that needs an account.
     - Left out: Claude registers with `client_secret_post` when it is listed
       (claude-ai-mcp#1043). The check still registers as a public client, so it
-      misses a server that lists this method and then refuses it.
+      misses a server that lists this method and then refuses it. (Done in 42.)
 34. **The web page starts from a message, in plain words (2026-12-24).** Its
     visitors run a site, often on WordPress, and do not know what OAuth, a user
     agent or an edge is.
@@ -624,3 +624,23 @@ step-by-step questions, so these were made without asking.
       so it registered a client that the person had asked it not to.
     - When the sign-in server blocks the host, the firewall recipe names the
       registration and token endpoints. It named only the MCP path before.
+42. **Reports of the last weeks, read again (2026-12-24).** We read about 80
+    threads that were not cited here yet, and built the four gaps that had
+    evidence, show from outside and have a fix.
+    - **A listed method that registration refuses.** This was left out in 33.
+      The check still registers without a secret. If the server lists
+      `client_secret_post`, it registers for Claude once more with that. The
+      two requests differ only there, so a refusal proves the cause. This
+      leaves one more test client on such a server. Anthropic's docs call
+      Claude a public client, but three reports show the secret method, so the
+      finding is marked as inferred.
+    - **Google refuses the token.** Only for `*.googleapis.com`. The answer does
+      not name the missing agent setting, so the text says that it is not certain.
+      For other servers, a 401 at `tools/list` after sign-in now blames the
+      token, not the protocol version.
+    - **Tools sent with an error status** are a failure. The check used to pass.
+    - **Schemas that hide all tools** are a warning: new versions of the hosts
+      drop only the one tool. Arrays without `items` count for VS Code only,
+      because such a schema is valid.
+    - Left out, because nothing shows from outside: blocks of single Anthropic
+      addresses, and sign-ins that Claude or ChatGPT drops on its own side.
