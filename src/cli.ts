@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
 import { HOSTS, type HostId } from './hosts.ts';
 import { runCheck, type Report } from './check/run.ts';
+import { explain } from './explain.ts';
 import { fixLoop } from './fix/loop.ts';
 import { detectEdge, detectIdp, detectProject } from './fix/stack.ts';
 import { terminalLogin } from './login.ts';
@@ -19,6 +20,8 @@ Usage:
   npx mcp-connect-check fix <server-url> [--host <id>]     Start here: one problem at a time,
                                                           with the fix for your setup
   npx mcp-connect-check <server-url> [--host claude|claude-code|chatgpt|cursor|vscode|codex|all]
+  npx mcp-connect-check explain "<message>"                What an error message can mean,
+                                                          and what to run next
   npx mcp-connect-check record [--port 8787] [--out ./transcripts] [--no-auth]
   npx mcp-connect-check relay <server-url> [--port 8787] [--public-url https://…] [--out ./transcripts]
 
@@ -116,6 +119,13 @@ async function main(argv: string[]): Promise<number> {
     return 2;
   };
   if (values['public-url'] && !URL.canParse(values['public-url'])) return usage(`Not a URL: ${values['public-url']}`);
+  if (positionals[0] === 'explain') {
+    const message = positionals.slice(1).join(' ');
+    if (!message.trim()) return usage('explain needs the message you see: npx mcp-connect-check explain "Couldn\'t reach the MCP server"');
+    const answer = explain(message);
+    process.stdout.write(answer.text);
+    return answer.found ? 0 : 1;
+  }
   if (positionals[0] === 'relay') {
     const upstream = positionals[1] ?? '';
     if (!URL.canParse(upstream) || !/^https?:$/.test(new URL(upstream).protocol)) return usage('relay needs the URL of your server: npx mcp-connect-check relay https://your-server.example.com/mcp');

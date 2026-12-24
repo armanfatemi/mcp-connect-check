@@ -74,6 +74,7 @@ healthy fixture must report all clear.
 - `--login`: a person signs in, so the steps after sign-in run on real servers (`src/login.ts`).
 - `relay`: a recording reverse proxy in front of the real server, with a diagnosis of which side stopped (`src/relay/`).
 - `--from-cloud`: the `network` step, through Globalping (`src/check/cloud.ts`).
+- `explain`: from an error message to its likely causes (`src/errors.ts`, `src/explain.ts`).
 - `--report`, `--host all` and `action.yml` (`src/share.ts`).
 
 ## Not in v1

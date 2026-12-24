@@ -201,3 +201,25 @@ step-by-step questions, so these were made without asking.
     - Servers with no way to register (8 of the vendors) still fail, because a
       custom connector cannot connect without a client ID typed in by hand. The
       text now says that this may be intended.
+27. **`explain`: from an error message to its causes (2026-12-23).** People
+    arrive with a message, not a diagnosis, and search for its words.
+    - `src/errors.ts` holds the content. The CLI, `docs/errors.md` and the
+      README table are made from it, and a test fails when they differ.
+    - A cause counts as confirmed only where the reporter found it or a
+      maintainer named it from a trace. Causes are sorted by that count, and
+      the output says it can be any of them. A cause without such a thread is
+      last and says why it is listed.
+    - The threads were read with `gh`, read-only, as asked for this task. That
+      changes decision 2. About 1,500 issues that mention one of the messages
+      were downloaded, and the threads with a confirmed cause were read.
+    - Three messages have no confirmed cause: "couldn't complete the
+      connection", "had a problem" and Bad Gateway. They are listed because
+      people see them, and the text says so.
+    - "Couldn't check the server" was left out: its best report ruled out the
+      suspected cause. "Unexpected error while invoking tool" was left out
+      because it comes after connecting, which this tool does not test.
+    - An unknown message exits with 1, so a script can tell.
+    - The README was cut to what a person with a broken connector needs. The
+      rest moved to `docs/reference.md`.
+    - Found on the way: the check does not warn about a port other than 443,
+      which was confirmed in at least 6 reports. The texts say so for now.

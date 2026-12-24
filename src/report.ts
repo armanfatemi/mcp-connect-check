@@ -2,7 +2,7 @@ import type { Finding, Report } from './check/run.ts';
 
 const MARK: Record<Finding['status'], string> = { pass: 'ok  ', fail: 'FAIL', warn: 'warn', skip: 'skip', stop: 'stop' };
 
-function wrap(text: string, indent: string, width = 88): string {
+export function wrap(text: string, indent: string, width = 88): string {
   const words = text.split(/\s+/);
   const lines: string[] = [];
   let line = '';
