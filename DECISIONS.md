@@ -650,9 +650,24 @@ step-by-step questions, so these were made without asking.
     "Connected".
     - Claude used what the `claude` profile expects: `python-httpx/0.28.1` up to
       the token, then `Claude-User`, its client ID metadata document, and
-      `server/discover` in 2026-07-28. The requests from its servers came from the Anthropic
-      addresses that we list.
+      `server/discover` in 2026-07-28. The requests from its servers came from
+      the Anthropic addresses that we list.
     - The quick tunnel worked, so its warning now says that some people report
       failures, not that Claude often fails. It stays a warning: the reports are
       real, and one success does not refute them.
     - Not tested: a connection that fails with claude.ai, and ChatGPT.
+44. **A container and a guide for Cloud Run (2026-12-24).** The files are in
+    this repository, not a private one: they hold no secrets, others can use
+    them, and the page and its container change together. The project ID, region
+    and contact are given to the script and not stored.
+    - The page cannot live under a path such as `/mcp-connect`. A subdomain per
+      tool keeps the tools apart in the browser, and Cloud Run can map a
+      subdomain but not a path.
+    - One instance at most, because the limits are in memory. It also caps the
+      cost.
+    - Google's pages that we read do not say how `X-Forwarded-For` reaches the
+      container. `scripts/verify-hosted.ts` tests it from outside: 35 requests
+      with made-up addresses must run into the limit of one visitor.
+    - A page for others now says that its hosting company may log visits, and
+      with `--contact` how to reach whoever runs it.
+    - Not tested yet: a real deployment.

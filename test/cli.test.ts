@@ -58,7 +58,7 @@ test('option combinations that cannot work are refused', async () => {
 });
 
 test('web refuses settings that would open the private network to others', async () => {
-  for (const args of [['--listen', '0.0.0.0'], ['--public-url', 'https://check.example', '--allow-local']]) {
+  for (const args of [['--listen', '0.0.0.0'], ['--public-url', 'https://check.example', '--allow-local'], ['--contact', 'https://a.example']]) {
     const r = await cli(['web', '--port', '0', ...args]);
     assert.equal(r.code, 2, args.join(' '));
     assert.match(r.err, /--public-url/);

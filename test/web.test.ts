@@ -300,6 +300,15 @@ test('the page allows no inline code and nothing from elsewhere', async () => {
   for (const p of ['/nope', '/constructor', '/../package.json']) assert.equal((await get(p)).status, 404, p);
 });
 
+test('a page for others says who runs it, and only that page does', async () => {
+  const text = async (o: Partial<WebOptions>) => (await send(`http://127.0.0.1:${(await web(o)).port}/`, { path: '/', method: 'GET' })).text;
+  const hosted = await text({ allowLocal: false, publicUrl: 'https://check.example', contact: 'mailto:a"b@example.com' });
+  assert.match(hosted, /may log your visit/);
+  assert.match(hosted, /href="mailto:a&quot;b@example\.com"/);
+  assert.match(await text({ allowLocal: false, publicUrl: 'https://check.example' }), /may log your visit, with your IP address\.<\/p>/);
+  assert.doesNotMatch(await text({}), /may log your visit/);
+});
+
 test('addresses are read as people type them', () => {
   const url = (s: unknown) => (parseAddress(s) as { url?: string }).url;
   assert.equal(url('  https://a.example/mcp/ '), 'https://a.example/mcp/');

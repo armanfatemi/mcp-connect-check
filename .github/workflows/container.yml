@@ -1,0 +1,27 @@
+# Builds the container of the web page and starts it as docs/hosting.md says.
+name: container
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [Dockerfile, .dockerignore, package.json, package-lock.json, tsconfig.json, src/web/**, .github/workflows/container.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build -t page .
+      - name: It starts, and refuses a private address
+        run: |
+          docker run -d --name page --memory 1g --read-only --cap-drop ALL -p 127.0.0.1:8080:8080 page \
+            web --listen 0.0.0.0 --port 8080 --public-url http://localhost:8080
+          curl -fsS --retry 10 --retry-delay 1 --retry-all-errors http://localhost:8080/ | grep -q 'id="run-by"'
+          curl -fsS -H 'origin: http://localhost:8080' -H 'content-type: application/json' \
+            -d '{"url":"http://169.254.169.254/"}' http://localhost:8080/api/check | grep -q 'not on the public internet'

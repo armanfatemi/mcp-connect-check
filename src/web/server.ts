@@ -8,7 +8,7 @@ import { Worker } from 'node:worker_threads';
 import type { CloudOptions } from '../check/cloud.ts';
 import { networkOf } from '../check/guard.ts';
 import { HOSTS, type HostId } from '../hosts.ts';
-import { ICON, PAGE } from './page.ts';
+import { ICON, PAGE, hostedPage } from './page.ts';
 import { STYLE } from './style.ts';
 import { command, type Message } from './view.ts';
 import type { Connect, Contacted, Job } from './worker.ts';
@@ -21,6 +21,8 @@ export interface WebOptions {
   publicUrl?: string;
   /** Header in which the proxy in front of the page names the visitor's address. */
   clientHeader?: string;
+  /** Where to reach whoever runs a public page: an https: or mailto: address. */
+  contact?: string;
   /** Let checks connect to private addresses. For a page that only this computer can open. */
   allowLocal?: boolean;
   cloud?: CloudOptions;
@@ -130,7 +132,7 @@ export function parseAddress(raw: unknown): { url: string } | { problem: string 
 export async function startWeb(o: WebOptions): Promise<{ url: string; port: number; close(): Promise<void> }> {
   const limits = { ...LIMITS, ...o.limits };
   const files: Record<string, [type: string, body: string]> = {
-    '/': ['text/html; charset=utf-8', PAGE],
+    '/': ['text/html; charset=utf-8', o.publicUrl ? hostedPage(o.contact) : PAGE],
     '/style.css': ['text/css; charset=utf-8', STYLE],
     '/client.js': ['text/javascript; charset=utf-8', script('client')],
     '/match.js': ['text/javascript; charset=utf-8', script('match')],

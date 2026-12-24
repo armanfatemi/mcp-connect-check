@@ -5,12 +5,15 @@ same page is made for strangers: it connects to public addresses only, uses
 ports 80, 443, 8080 and 8443 only, and has limits. This page says what to run
 and what is left for you to take care of.
 
+For Google Cloud Run there is a [guide with a script](cloud-run.md).
+
 ## What to run
 
 ```sh
 npx mcp-connect-check web --port 8788 \
   --public-url https://check.example.com \
-  --client-header x-real-ip
+  --client-header x-real-ip \
+  --contact mailto:you@example.com
 ```
 
 - Put a reverse proxy with HTTPS in front. The page itself speaks plain HTTP.
@@ -22,6 +25,8 @@ npx mcp-connect-check web --port 8788 \
 - Turn off response buffering for `/api/check` in the proxy, or the steps
   arrive all at once at the end. The page sends `X-Accel-Buffering: no`, which
   some proxies follow. Allow a response to take 130 seconds.
+- `--contact` is shown at the bottom of the page: an `https://` or `mailto:`
+  address for visitors, and for owners of servers that got requests from it.
 - Restart it when it exits. Nothing is stored, so nothing is lost, but the
   limits start again.
 
@@ -114,5 +119,29 @@ much of the memory it used.
   server here for up to ten minutes. The page gives them the command instead.
 - **A flood spread over many targets.** The limit is per hostname and address,
   not per company or network.
-- **Complaints.** The requests come from your address. Say on your site how to
-  reach you.
+- **Complaints.** The requests come from your address. Use `--contact`, so that
+  people can reach you.
+
+## Test it
+
+```sh
+node scripts/verify-hosted.ts https://check.example.com
+```
+
+Run it from a clone of this repository after every change. It checks one public
+server, tries addresses that must be refused, such as the cloud's credential
+service, and finds out if a visitor can get around the limits by making up an
+address. It uses up the limit for your own address for ten minutes.
+
+## In a container
+
+The [Dockerfile](../Dockerfile) holds the page and Node.js, without npm, and
+runs as a user without rights. Give it the options from above, with
+`--listen 0.0.0.0`:
+
+```sh
+docker build -t mcp-connect-check .
+docker run --memory 1g --read-only --cap-drop ALL -p 127.0.0.1:8080:8080 \
+  mcp-connect-check web --listen 0.0.0.0 --port 8080 \
+  --public-url https://check.example.com --client-header x-real-ip
+```

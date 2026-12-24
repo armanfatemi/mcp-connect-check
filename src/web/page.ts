@@ -42,6 +42,12 @@ function list(title: string, id: string, entries: KnownError[]): string {
 const messages = ERRORS.filter((e) => e.kind === 'message');
 const other = (e: KnownError) => !!PLAIN_MESSAGES[e.id].host;
 
+/** On a page for others: who runs it, for visitors and for owners of the servers it connects to. */
+export function hostedPage(contact?: string): string {
+  const reach = contact ? ` Questions, or a complaint about its requests: ${link(contact, contact.replace(/^(https:\/\/|mailto:)/, ''))}.` : '';
+  return PAGE.replace('<p id="run-by" hidden></p>', () => `<p id="run-by">The company whose computers this page runs on may log your visit, with your IP address.${reach}</p>`);
+}
+
 export const PAGE = `<!doctype html>
 <html lang="en">
 <head>
@@ -106,6 +112,7 @@ ${ERRORS.map(message).join('\n')}
   <h2>What this page does with your server</h2>
   <p>It sends the first few requests the app would send, and reads the answers. It never signs in, never adds anything to your server, and never uses its tools. It does not keep the addresses it checks.</p>
   <p>It does not connect from the same place as the app. So if a firewall blocks only the app's own network, this page cannot see it.</p>
+  <p id="run-by" hidden></p>
   <p><a href="https://github.com/armanfatemi/mcp-connect-check" rel="noreferrer">Source code and command-line version</a></p>
 </footer>
 </main>
