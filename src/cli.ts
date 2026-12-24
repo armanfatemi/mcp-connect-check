@@ -12,6 +12,7 @@ import { formatSummary, formatText } from './report.ts';
 import { shareableHtml, shareableMarkdown } from './share.ts';
 import { runRelay } from './relay/run.ts';
 import { runRecord } from './probe/record.ts';
+import { startWeb } from './web/server.ts';
 
 const USAGE = `Find out why a host will not connect to your remote MCP server.
 
@@ -19,6 +20,7 @@ Usage:
   npx mcp-connect-check fix <server-url> [--host <id>]     Start here: one problem at a time,
                                                           with the fix for your setup
   npx mcp-connect-check <server-url> [--host claude|claude-code|chatgpt|cursor|vscode|codex|all]
+  npx mcp-connect-check web [--port 8788]                  The same check as a page in your browser
   npx mcp-connect-check record [--port 8787] [--out ./transcripts] [--no-auth]
   npx mcp-connect-check relay <server-url> [--port 8787] [--public-url https://…] [--out ./transcripts]
 
@@ -44,6 +46,15 @@ Record options:
 
 Relay passes a host's requests on to your real server and, when you press
 Ctrl+C, says which side stopped. It takes --port, --out and --public-url.
+
+Web options:
+  --port <n>        Port to listen on (default 8788)
+  --allow-local     Let the page check http:// and private addresses
+  --public-url <u>  Where people open the page, if it is not only for this computer.
+                    It then checks ports 80, 443, 8080 and 8443 only
+  --listen <addr>   Address to listen on (default 127.0.0.1); others need --public-url
+  --client-header <name>  Header in which your proxy names the visitor's address,
+                    such as cf-connecting-ip, so that limits count per visitor
 `;
 
 /** One question at a time, so that nothing holds the terminal while a sign-in or an agent uses it. */
@@ -86,6 +97,24 @@ async function runFix(entered: string | undefined, host: HostId, timeoutMs: numb
   });
 }
 
+async function runWeb(port: number, listen: string, publicUrl: string | undefined, clientHeader: string | undefined, allowLocal: boolean): Promise<number> {
+  const refuse = (m: string) => {
+    process.stderr.write(m + '\n');
+    return 2;
+  };
+  if (!['127.0.0.1', 'localhost', '::1'].includes(listen) && !publicUrl) return refuse('--listen with an address others can reach needs --public-url, the address people open the page at.');
+  if (publicUrl && allowLocal) return refuse('--allow-local cannot be used with --public-url: visitors could reach your private network through the page.');
+  try {
+    const web = await startWeb({ port, listen, publicUrl, clientHeader, allowLocal });
+    process.stdout.write(`Open ${web.url} in your browser. Press Ctrl+C to stop.\n`);
+    if (publicUrl && !clientHeader) process.stdout.write('Behind a proxy, add --client-header. Without it all visitors share one limit.\n');
+    return 0;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EADDRINUSE') throw e;
+    return refuse(`Port ${port} is in use. Choose another one: npx mcp-connect-check web --port ${port + 1}`);
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -100,7 +129,9 @@ async function main(argv: string[]): Promise<number> {
       timeout: { type: 'string', default: '10000' },
       'no-register': { type: 'boolean', default: false },
       'allow-local': { type: 'boolean', default: false },
-      port: { type: 'string', default: '8787' },
+      port: { type: 'string' },
+      listen: { type: 'string', default: '127.0.0.1' },
+      'client-header': { type: 'string' },
       out: { type: 'string', default: './transcripts' },
       'no-auth': { type: 'boolean', default: false },
       'public-url': { type: 'string' },
@@ -116,15 +147,17 @@ async function main(argv: string[]): Promise<number> {
     return 2;
   };
   if (values['public-url'] && !URL.canParse(values['public-url'])) return usage(`Not a URL: ${values['public-url']}`);
+  if (positionals[0] === 'web') return runWeb(Number(values.port ?? 8788), values.listen!, values['public-url'], values['client-header'], values['allow-local']);
+  const port = Number(values.port ?? 8787);
   if (positionals[0] === 'relay') {
     const upstream = positionals[1] ?? '';
     if (!URL.canParse(upstream) || !/^https?:$/.test(new URL(upstream).protocol)) return usage('relay needs the URL of your server: npx mcp-connect-check relay https://your-server.example.com/mcp');
-    await runRelay({ upstream, port: Number(values.port), out: values.out!, publicBase: values['public-url'] });
+    await runRelay({ upstream, port, out: values.out!, publicBase: values['public-url'] });
     return 0;
   }
   if (positionals[0] === 'record') {
     await runRecord({
-      port: Number(values.port),
+      port,
       out: values.out!,
       auth: !values['no-auth'],
       publicBase: values['public-url'],

@@ -124,6 +124,8 @@ export interface CheckOptions {
   login?: LoginOptions;
   /** Also test from cloud networks through Globalping (sends the hostname to it). */
   cloud?: CloudOptions;
+  /** Called with each finding as soon as it is known. */
+  onFinding?: (f: Finding) => void;
 }
 
 interface Ctx {
@@ -1622,6 +1624,10 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     notes: [],
   };
   const findings: Finding[] = [];
+  const add = (f: Finding) => {
+    findings.push(f);
+    opts.onFinding?.(f);
+  };
   const authSteps = new Set<StepId>(['auth.challenge', 'auth.resource', 'auth.server', 'register', 'redirect', 'authorize', 'token', 'refresh']);
   const steps: [StepId, (c: Ctx) => Promise<Finding>][] = [
     ['reach', stepReach],
@@ -1644,12 +1650,12 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
   let failedStep: StepId | undefined;
   for (const [id, fn] of steps) {
     if (authSteps.has(id) && c.authRequired === false) {
-      findings.push({ step: id, status: 'skip', summary: 'No sign-in required.' });
+      add({ step: id, status: 'skip', summary: 'No sign-in required.' });
       continue;
     }
     if (id === 'redirect' && c.noRegister) {
       verdict = 'stopped';
-      findings.push({
+      add({
         step: 'redirect',
         status: 'stop',
         summary: 'Stopped before registration and sign-in (--no-register): discovery checks only.',
@@ -1662,7 +1668,7 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     } catch (e) {
       f = { step: id, status: 'fail', summary: `Internal error in this check: ${(e as Error).message}` };
     }
-    findings.push(f);
+    add(f);
     if (f.status === 'fail') {
       verdict = 'fail';
       failedStep = f.step;

@@ -163,3 +163,25 @@ step-by-step questions, so these were made without asking.
       most. The result is now part of the `reach` finding, not a second
       failure, so there is still one failing step per run. `/` is tried from
       here too, so a stuck MCP app is not called a blocked address.
+26. **`web`: the check as a page (2026-12-23).** For site owners who never
+    open a terminal. Replaces "no hosted web UI yet" in decision 23; hosting it
+    is still a separate decision.
+    - The check follows URLs that the tested server names, so the guard sits in
+      `request()`, which every request to that server goes through. It is set
+      once per worker, so a new step cannot forget it. The DNS answer is checked
+      in the socket's own lookup, so a second answer (DNS rebinding) is never
+      used. `fetch` cannot do this without a dependency, so guarded requests
+      use `node:http`. Without a guard, as in the CLI, `fetch` is still used.
+    - A name is refused if any of its addresses is not public. This machine's
+      own addresses are refused too, public ones included, because services
+      closed to the internet can still answer the machine itself.
+    - One worker thread per check. A server can send text that keeps a regular
+      expression busy for minutes; a worker can be ended, and the page keeps
+      answering. A test does this with a million slashes.
+    - Discovery only (`noRegister`). A page for strangers should not create
+      clients on sign-in servers.
+    - With `--public-url` only ports 80, 443, 8080 and 8443 are checked, so the
+      page is not a port scanner. `--allow-local` is refused there.
+    - The page cannot see which SDK a server uses, so it lists the fix for each.
+    - The script is a TypeScript file that `tsc` compiles with the rest, and the
+      HTML and CSS are strings, so the package needs no other build step.
