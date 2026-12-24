@@ -1,4 +1,5 @@
 import { afterEach, test } from 'node:test';
+import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import type dns from 'node:dns';
 import { readFile, readdir } from 'node:fs/promises';
@@ -158,5 +159,42 @@ test('nothing in a check can send around the guard', async () => {
     const s = await readFile(path.join(dir, f), 'utf8');
     // http.ts holds the guard; cloud.ts talks to globalping.io only.
     if (f !== 'http.ts' && f !== 'cloud.ts') assert.doesNotMatch(s, /\bfetch\(|https?\.(request|get)\(|(net|tls)\.connect\(/, f);
+  }
+});
+
+test('guarded requests unpack compressed answers, up to the size limit', async () => {
+  let encoding = 'gzip';
+  let packed = zlib.gzipSync('{"ok":true}');
+  const s = await listen((_, res) => void res.writeHead(200, { 'content-type': 'application/json', 'content-encoding': encoding }).end(packed));
+  guardRequests({ allow: () => true });
+  try {
+    for (const [name, pack] of [['gzip', zlib.gzipSync], ['deflate', zlib.deflateSync], ['br', zlib.brotliCompressSync]] as const) {
+      encoding = name;
+      packed = pack('{"ok":true}');
+      const r = await request(s.url.replace('http:', 'HTTP:'), { timeoutMs: 1000 });
+      assert.equal(r.text, '{"ok":true}', name);
+      assert.ok(!r.bodyTimedOut, name);
+    }
+    packed = zlib.brotliCompressSync(Buffer.alloc(200_000_000, 97)); // under 1 kB on the wire
+    const bomb = await request(s.url, { timeoutMs: 5000 });
+    assert.ok(bomb.text.length < 3_000_000, String(bomb.text.length));
+    packed = Buffer.from('not brotli');
+    assert.equal((await request(s.url, { timeoutMs: 1000 })).bodyTimedOut, true);
+  } finally {
+    s.close();
+  }
+});
+
+test('a resource made of slashes does not keep the check busy', async () => {
+  const s: Awaited<ReturnType<typeof listen>> = await listen((req, res) => {
+    if (req.method === 'POST') return void res.writeHead(401, { 'www-authenticate': `Bearer resource_metadata="${s.url}/m"` }).end();
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ resource: 'x' + '/'.repeat(1_000_000) + 'x', authorization_servers: [s.url] }));
+  });
+  try {
+    const t0 = Date.now();
+    await runCheck(`${s.url}/mcp`, { allowLocal: true, noRegister: true, timeoutMs: 1000 });
+    assert.ok(Date.now() - t0 < 2000, `took ${Date.now() - t0} ms`);
+  } finally {
+    s.close();
   }
 });

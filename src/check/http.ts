@@ -3,6 +3,8 @@
 
 import http from 'node:http';
 import https from 'node:https';
+import { pipeline } from 'node:stream';
+import zlib from 'node:zlib';
 import { guardedLookup, refuseUrl, type Guard } from './guard.ts';
 
 export const NEUTRAL_UA = 'mcp-connect-check/0.2';
@@ -42,6 +44,8 @@ function errCode(e: unknown): { code: string; message: string } {
 
 const MAX_BODY = 2_000_000;
 
+const DECODERS: Record<string, () => zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress> = { gzip: zlib.createGunzip, 'x-gzip': zlib.createGunzip, deflate: zlib.createInflate, br: zlib.createBrotliDecompress };
+
 let guard: Guard | undefined;
 
 /** From now on, refuse every request in this process or worker that the guard does not allow. */
@@ -60,7 +64,7 @@ function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
   if (refused) return Promise.resolve(failed(refused));
   return new Promise((resolve) => {
     let answered = false;
-    const req = (url.startsWith('https:') ? https : http).request(
+    const req = (new URL(url).protocol === 'https:' ? https : http).request(
       url,
       {
         method: o.method ?? 'GET',
@@ -81,12 +85,16 @@ function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
           const headers = new Headers();
           for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers.set(k, String(v));
           resolve({ ok: true, status: res.statusCode ?? 0, headers, contentType: headers.get('content-type') ?? '', text, ms: Date.now() - t0, bodyTimedOut });
+          body.destroy();
           req.destroy();
         };
+        // As fetch does. MAX_BODY counts what comes out, so a small answer cannot unpack into a huge one.
+        const decoder = DECODERS[(res.headers['content-encoding'] ?? '').trim().toLowerCase()]?.();
+        const body = decoder ? pipeline(res, decoder, (e) => e && done(true)) : res;
         const peek = o.peekMs ? setTimeout(done, o.peekMs) : undefined;
         const sse = o.rpcId !== undefined && (res.headers['content-type'] ?? '').includes('text/event-stream');
-        res.setEncoding('utf8');
-        res.on('data', (d: string) => {
+        body.setEncoding('utf8');
+        body.on('data', (d: string) => {
           text += d;
           if (text.length > MAX_BODY) return done();
           if (!sse) return;
@@ -95,9 +103,9 @@ function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
           if (findRpc(parseSse(unread), o.rpcId!)) return done();
           unread = unread.slice(unread.lastIndexOf('\n\n') + 1 || unread.lastIndexOf('\n\r\n') + 1);
         });
-        res.on('end', () => done());
-        res.on('error', () => done(true));
-        res.on('close', () => done(true));
+        body.on('end', () => done());
+        body.on('error', () => done(true));
+        body.on('close', () => done(true));
       },
     );
     req.on('error', (e) => answered || resolve(failed(errCode(e))));

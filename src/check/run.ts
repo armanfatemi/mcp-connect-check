@@ -804,7 +804,12 @@ async function stepResource(c: Ctx): Promise<Finding> {
   }
   const entered = c.entered;
   if (resource !== entered) {
-    const trim = (x: string) => x.replace(/\/+$/, '');
+    // Not /\/+$/, which takes quadratic time on a long run of slashes.
+    const trim = (x: string) => {
+      let end = x.length;
+      while (x[end - 1] === '/') end--;
+      return x.slice(0, end);
+    };
     const slash = trim(resource) === trim(entered);
     let prefix = false;
     try {

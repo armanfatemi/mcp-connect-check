@@ -146,6 +146,7 @@ async function main(argv: string[]): Promise<number> {
     process.stderr.write(m + '\n');
     return 2;
   };
+  if (values['public-url'] && !/^https?:\/\//i.test(values['public-url'])) return usage(`--public-url needs http:// or https://: ${values['public-url']}`);
   if (values['public-url'] && !URL.canParse(values['public-url'])) return usage(`Not a URL: ${values['public-url']}`);
   if (positionals[0] === 'web') return runWeb(Number(values.port ?? 8788), values.listen!, values['public-url'], values['client-header'], values['allow-local']);
   const port = Number(values.port ?? 8787);

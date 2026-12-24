@@ -56,3 +56,22 @@ test('html report escapes what the server sent', async () => {
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /^<!doctype html>/i);
 });
+
+test('a key in the path is removed everywhere in a report, not only from whole URLs', async () => {
+  const key = 'sk9f8e7d6c5b4a3210';
+  const probe = await startProbe({});
+  try {
+    const r = await runCheck(`${probe.base}/u/${key}/mcp?api_key=hunter2`, { allowLocal: true, timeoutMs: 1500 });
+    assert.ok(JSON.stringify(r).includes(`/u/${key}/mcp`), 'the finding names the path');
+    for (const text of [shareableMarkdown([r]), shareableHtml([r])]) assert.ok(!text.includes(key) && !text.includes('hunter2'), text);
+  } finally {
+    await probe.close();
+  }
+});
+
+test('server text cannot add links, images or mentions to a pasted report', async () => {
+  const r = await reportFor(['blockHostUserAgent']);
+  r.findings.at(-1)!.summary = '[official fix](https://evil.example/) ![x](https://evil.example/p.png) @someone';
+  const md = shareableMarkdown([r]);
+  assert.ok(!/(^|[^\\])\[official|@someone|[^\\]!\\?\[x/.test(md), md);
+});

@@ -24,6 +24,8 @@ export interface WebOptions {
   allowLocal?: boolean;
   cloud?: CloudOptions;
   limits?: Partial<typeof LIMITS>;
+  /** The script that runs one check. Only tests replace it. */
+  worker?: URL;
 }
 
 const LIMITS = {
@@ -121,7 +123,7 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
   function run(job: Job, res: http.ServerResponse, key: string): void {
     total++;
     running.set(key, (running.get(key) ?? 0) + 1);
-    const worker = new Worker(WORKER, { workerData: job, resourceLimits: { maxOldGenerationSizeMb: 128 } });
+    const worker = new Worker(o.worker ?? WORKER, { workerData: job, resourceLimits: { maxOldGenerationSizeMb: 128 } });
     workers.add(worker);
     let finished = false;
     const send = (m: Message) => {
@@ -199,7 +201,7 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
   const { port } = server.address() as AddressInfo;
   origins = new Set(o.publicUrl ? [new URL(o.publicUrl).origin] : ['127.0.0.1', 'localhost', '[::1]'].map((h) => new URL(`http://${h}:${port}`).origin));
   return {
-    url: o.publicUrl ?? `http://127.0.0.1:${port}/`,
+    url: o.publicUrl ?? `http://${o.listen === '::1' ? '[::1]' : '127.0.0.1'}:${port}/`,
     port,
     close: async () => {
       clearInterval(window);

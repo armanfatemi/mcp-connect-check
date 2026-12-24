@@ -144,24 +144,19 @@ test('limits: body size, checks per visitor, checks at once', async () => {
   assert.equal((await check(one, { url: slow.url })).status, 200, 'a finished check frees its place');
 });
 
-test('a server cannot hold a check past its time, not even by keeping the processor busy', async () => {
-  // A long run of slashes makes a trailing-slash regex take minutes.
-  const evil = await server((req, res) => {
-    const own = `http://${req.headers.host}`;
-    if (req.url!.includes('protected-resource')) return void res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ resource: `${'/'.repeat(1_500_000)}x`, authorization_servers: [own] }));
-    res.writeHead(401, { 'www-authenticate': 'Bearer' }).end();
-  });
-  const w = await web({ limits: { checkMs: 1000 } });
+test('a check that keeps the processor busy is stopped at its time limit, and the page keeps serving', async () => {
+  const stuck = `import { parentPort } from 'node:worker_threads';
+    parentPort.postMessage({ type: 'step', step: { id: 'reach' } });
+    setTimeout(() => { for (;;); }, 50);`;
+  const w = await web({ limits: { checkMs: 1000 }, worker: new URL(`data:text/javascript,${encodeURIComponent(stuck)}`) });
   const t0 = Date.now();
-  const running = check(w, { url: evil.url });
-  await new Promise((r) => setTimeout(r, 600));
-  const t1 = Date.now();
+  const running = check(w, { url: 'http://127.0.0.1:9/mcp' });
+  await new Promise((r) => setTimeout(r, 500));
   assert.equal((await send(w.url, { path: '/', method: 'GET' })).status, 200);
-  assert.ok(Date.now() - t1 < 300, 'the page keeps serving');
+  assert.ok(Date.now() - t0 < 1000, 'the page answers while the check is stuck');
   const { last, messages } = await running;
-  assert.ok(last?.type === 'error' && /too long/.test(last.title), JSON.stringify(last).slice(0, 300));
+  assert.ok(last?.type === 'error' && /too long/.test(last.title), JSON.stringify(last));
   assert.ok(messages.some((m) => m.type === 'step' && m.step.id === 'reach'), 'finished steps are still shown');
-  assert.ok(Date.now() - t0 < 2000);
 });
 
 test('huge answers are cut short', async () => {
