@@ -213,7 +213,7 @@ fields and key-like URL parts are removed, but read it before you post it.
 ## Run it in CI
 
 ```yaml
-- uses: armanfatemi/mcp-connect-check@main # pin to a commit
+- uses: armanfatemi/mcp-connect-check@v0.2.1
   with:
     url: https://preview.example.com/mcp
 ```
