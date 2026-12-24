@@ -331,4 +331,5 @@ export const FIXTURES: Fixture[] = [
   { name: 'sign-in page on another origin, with iss support', faults: ['authorizeOtherOrigin'], host: 'codex', expectFail: null, source: '-' },
   { name: 'sign-in page on another origin, for a host without that rule', faults: ['authorizeOtherOrigin', 'noIssParam'], host: 'claude', expectFail: null, source: '-' },
   { name: 'token endpoint takes only private_key_jwt', faults: ['cimdJwtOnly'], host: 'chatgpt', expectFail: null, expectStop: 'token', source: 'https://developers.openai.com/plugins/build/auth' },
+  { name: 'endpoints without a hostname in the metadata', faults: ['relativeEndpoints'], host: 'codex', expectFail: 'auth.server', expectText: /incomplete address for authorization_endpoint/, source: '-' },
 ];

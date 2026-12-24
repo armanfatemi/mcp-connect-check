@@ -59,9 +59,18 @@ export function redactText(text: string): string {
 
 const MARK: Record<Finding['status'], string> = { pass: 'ok', fail: 'FAIL', warn: 'warning', skip: 'skipped', stop: 'stopped' };
 const needsDetail = (f: Finding) => f.status === 'fail' || f.status === 'warn' || f.status === 'stop';
-const cell = (s: string) => redactText(s).replace(/\s+/g, ' ').replace(/([\\|<>`])/g, '\\$1');
+// Server text must not become a link, an image or a mention where the report is pasted.
+const cell = (s: string) => redactText(s).replace(/\s+/g, ' ').replace(/([\\|<>`[\]!])/g, '\\$1').replace(/@(?=\w)/g, '@\u200b');
 
-export function shareableMarkdown(reports: Report[]): string {
+/** Findings also name the path on its own, where redactText cannot tell it from other text. No brackets: they would end the URL for redactText. */
+function withoutPathSecrets(r: Report): Report {
+  let json = JSON.stringify(r);
+  for (const seg of new URL(r.url).pathname.split('/')) if (looksSecret(seg)) json = json.replaceAll(seg, 'REDACTED');
+  return JSON.parse(json) as Report;
+}
+
+export function shareableMarkdown(all: Report[]): string {
+  const reports = all.map(withoutPathSecrets);
   const out: string[] = ['# mcp-connect-check report', ''];
   for (const r of reports) {
     const side = likelySide(r);
@@ -88,7 +97,8 @@ export function shareableMarkdown(reports: Report[]): string {
 
 const esc = (s: string) => redactText(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-export function shareableHtml(reports: Report[]): string {
+export function shareableHtml(all: Report[]): string {
+  const reports = all.map(withoutPathSecrets);
   const link = (u: string) => `<li><a href="${esc(u)}">${esc(u)}</a></li>`;
   const step = (f: Finding) => `
     <li class="${f.status}">

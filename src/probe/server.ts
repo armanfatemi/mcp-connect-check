@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 
 export type Fault =
   | 'blockHostUserAgent' // edge/WAF returns 403 to User-Agent: Claude-User (claude-ai-mcp#1320)
+  | 'relativeEndpoints' // AS metadata lists "/authorize" instead of a whole address
   | 'issuerMismatch' // AS metadata issuer differs from authorization_servers entry (codex#38944)
   | 'noRefreshToken' // token response has no refresh_token (claude-code#65036)
   | 'refreshNeedsSecret' // refresh grant demands a client secret from a public client (claude-code#65036 comments)
@@ -286,7 +287,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       ) {
         const meta: Record<string, unknown> = {
           issuer: issuer(),
-          authorization_endpoint: `${faults.has('authorizeOtherOrigin') ? base.replace('127.0.0.1', 'localhost') : base}/authorize`,
+          authorization_endpoint: faults.has('relativeEndpoints') ? '/authorize' : `${faults.has('authorizeOtherOrigin') ? base.replace('127.0.0.1', 'localhost') : base}/authorize`,
           token_endpoint: `${base}/token`,
           revocation_endpoint: `${base}/revoke`,
           response_types_supported: ['code'],
