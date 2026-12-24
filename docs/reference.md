@@ -290,7 +290,14 @@ The host sent nothing more before the recording ended.
 ```
 
 It also writes a recording you can attach to a bug report. Tokens, codes, form
-fields, tool arguments and results are never recorded.
+fields, tool arguments and results are never recorded. The files are updated
+every second while the relay runs, so they are there even if it is killed.
+
+A broken answer does not end the relay. It names what is wrong with it: a
+`Content-Length` that counts characters instead of bytes, a body that is not
+compressed as its header says, a body with HTTP 204, or a status that does not
+exist. The host gets the answer as far as it can be passed on, and otherwise a
+502.
 
 When you approved and then nothing happened, it looks at how your server sent
 the browser back, and names these causes:
@@ -309,6 +316,12 @@ at the same time, each is judged by its own requests.
 - Use a stable hostname. claude.ai has trouble with `trycloudflare.com`
   addresses ([claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214)).
 - Anyone with the address can reach your server through the relay while it runs.
+- A recording keeps the first 200 requests and the latest 1800, and says how
+  many it left out. Token requests and registrations may have 64 kB, other
+  requests 10 MB.
+- Each request goes to your server on a new connection. A fault that needs two
+  requests on one connection does not show here. `npx mcp-connect-check` tests
+  for that.
 - If your sign-in server is on another host, its requests do not pass through
   the relay. If your own server hands sign-in to another provider, the browser
   returns to your server's own address, past the relay, and sign-in may fail

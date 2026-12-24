@@ -11,7 +11,7 @@ import { HOSTS, type HostId } from '../hosts.ts';
 import { ICON, PAGE } from './page.ts';
 import { STYLE } from './style.ts';
 import { command, type Message } from './view.ts';
-import type { Connect, Job } from './worker.ts';
+import type { Connect, Contacted, Job } from './worker.ts';
 
 export interface WebOptions {
   port: number;
@@ -48,7 +48,8 @@ const LIMITS = {
   bodyBytes: 8192,
   /**
    * Public page only: requests to one destination per window, from all visitors
-   * together. An address gets more, because a CDN has many sites on one.
+   * together. An address gets more, because a CDN has many sites on one. Only
+   * the address a request goes to is counted, not all that its name lists.
    */
   toHost: 500,
   toAddress: 1500,
@@ -91,10 +92,12 @@ type Cap = [key: string, max: number];
 function counter(ms: number) {
   let used = new Map<string, number>();
   const timer = setInterval(() => (used = new Map()), ms).unref();
+  const reached = ([key, max]: Cap) => (used.get(key) ?? 0) >= max;
   return {
+    reached,
     /** Count one use against every cap, unless one of them is reached. */
     take(...caps: Cap[]): boolean {
-      if (caps.some(([key, max]) => (used.get(key) ?? 0) >= max)) return false;
+      if (caps.some(reached)) return false;
       for (const [key] of caps) used.set(key, (used.get(key) ?? 0) + 1);
       return true;
     },
@@ -138,6 +141,7 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
   const visitors = counter(limits.windowMs);
   const destinations = counter(limits.windowMs);
   const cloudTests = counter(60 * 60_000);
+  const toAddress = (a: string): Cap => [`address ${networkOf(a)}`, limits.toAddress];
   const workers = new Set<Worker>();
   let origins: Set<string>;
 
@@ -175,11 +179,12 @@ export async function startWeb(o: WebOptions): Promise<{ url: string; port: numb
     const maxMs = limits.checkMs + (job.cloud ? limits.cloudMs : 0);
     const timer = setTimeout(() => send({ type: 'error', title: 'The check took too long', text: `It was stopped after ${Math.round(maxMs / 1000)} seconds. The server answers very slowly or not at all. The steps below show how far it got.` }), maxMs);
     const broke = () => send({ type: 'error', title: 'The check stopped unexpectedly', text: 'This is a fault in this page, not in your server. Try again.' });
-    worker.on('message', (m: Message | Connect) => {
+    worker.on('message', (m: Message | Connect | Contacted) => {
+      if (m.type === 'contacted') return void destinations.take(toAddress(m.address));
       if (m.type !== 'connect') return send(m);
       const host = m.host.replace(/\.$/, '');
-      const networks = new Set(m.addresses.map((a) => networkOf(a)));
-      if (destinations.take([`host ${host}`, limits.toHost], ...[...networks].map((n): Cap => [`address ${n}`, limits.toAddress]))) return worker.postMessage('go on');
+      const left = m.addresses.filter((a) => !destinations.reached(toAddress(a)));
+      if (left.length && destinations.take([`host ${host}`, limits.toHost])) return worker.postMessage(left);
       // Not a finding: it says nothing about the server.
       send({ type: 'error', title: 'This server has been checked too often', text: `This page limits how many requests it sends to one server, from all its visitors together, and has reached that limit for ${host}. Wait ten minutes, or run the check on your own computer, with Node.js 22.18 or later:`, command: command(job.url, job.host) });
     });

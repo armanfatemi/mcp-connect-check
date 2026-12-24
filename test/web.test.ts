@@ -139,9 +139,12 @@ test('a public page does not tell a private name from one that does not exist, o
 });
 
 test('a public page limits what it sends to one destination, over all visitors', async () => {
-  // Connects once to the address in the query, then finishes.
+  // Asks for the addresses in the query, goes to the first one it may use, then finishes.
   const worker = script(`const u = new URL(workerData.url);
-    parentPort.on('message', () => parentPort.postMessage({ type: 'done', result: {} }));
+    parentPort.on('message', ([address]) => {
+      parentPort.postMessage({ type: 'contacted', address });
+      parentPort.postMessage({ type: 'done', result: {} });
+    });
     parentPort.postMessage({ type: 'connect', host: u.hostname, addresses: u.searchParams.get('a').split(',') });`);
   const w = await publicWeb({ worker, limits: { toHost: 2, toAddress: 4 } });
   let visitor = 0;
@@ -153,8 +156,13 @@ test('a public page limits what it sends to one destination, over all visitors',
   // Other names for the same address, as a wildcard record gives.
   assert.equal((await to('b.example', '1.1.1.1'))?.type, 'done');
   assert.equal((await to('c.example', '::ffff:1.1.1.1'))?.type, 'done');
-  assert.equal((await to('d.example', '9.9.9.9,1.1.1.1'))?.type, 'error');
-  assert.equal((await to('e.example', '9.9.9.9'))?.type, 'done');
+  assert.equal((await to('d.example', '1.1.1.1'))?.type, 'error');
+  // One address at its limit does not close a site that has others.
+  assert.equal((await to('e.example', '1.1.1.1,9.9.9.9'))?.type, 'done');
+  // A name that lists other sites' addresses uses up only the one it goes to.
+  for (let i = 0; i < 4; i++) assert.equal((await to(`list${i}.example`, '8.8.4.4,104.16.0.1,104.16.0.2'))?.type, 'done');
+  assert.equal((await to('list.example', '8.8.4.4'))?.type, 'error');
+  assert.equal((await to('victim.example', '104.16.0.1'))?.type, 'done');
   for (let i = 0; i < 4; i++) assert.equal((await to(`v6-${i}.example`, `2606:4700::${i}`))?.type, 'done');
   assert.equal((await to('v6.example', '2606:4700::ffff'))?.type, 'error', 'one IPv6 /64 is one destination');
 });

@@ -33,6 +33,7 @@ const DOWN: Record<string, string> = {
   EAI_AGAIN: 'its hostname could not be looked up',
   ECONNRESET: 'it closed the connection without an answer',
   ETIMEDOUT: 'it did not answer in time',
+  HPE_HEADER_OVERFLOW: 'the headers of its answer are larger than 64 kB',
 };
 
 const good = (e: RelayEntry) => e.status >= 200 && e.status < 400 && e.rpcError === undefined && !e.noReply && !e.brokenOff && !e.relayError;
@@ -41,11 +42,11 @@ const cameBack = (e: RelayEntry) => !!e.codeIssued || !!e.callback;
 
 /** Leave out what is normal: the 401 that starts sign-in, optional metadata addresses, and the optional GET and DELETE on the MCP endpoint. */
 const isStep = (e: RelayEntry) =>
-  (e.kind !== 'other' || cameBack(e) || !!e.signInAt || (e.attempt !== undefined && e.method === 'POST' && !good(e))) &&
-  !(e.kind.endsWith('-metadata') && e.status >= 400 && !e.relayError) &&
+  (e.kind !== 'other' || cameBack(e) || !!e.signInAt || (e.attempt !== undefined && ((e.method === 'POST' && !good(e)) || !!e.fault))) &&
+  !(e.kind.endsWith('-metadata') && e.status >= 400 && !e.relayError && !e.fault) &&
   // Refusing server/discover is how an older server answers. The host goes on with initialize.
   !(e.rpc === 'server/discover' && (e.rpcError !== undefined || (e.status >= 400 && e.status < 500 && ![401, 403, 429].includes(e.status)))) &&
-  !(e.kind === 'mcp' && !e.relayError && (!e.rpc || (e.status === 401 && !e.authenticated)));
+  !(e.kind === 'mcp' && !e.relayError && !e.fault && (!e.rpc || (e.status === 401 && !e.authenticated)));
 
 /** Several people or hosts can connect at once, and a host can try again. Judge each attempt by its own requests. */
 export function diagnose(entries: RelayEntry[], o: { externalAuth?: boolean } = {}): Diagnosis {
@@ -103,10 +104,21 @@ function diagnoseOne(entries: RelayEntry[], o: { externalAuth?: boolean }): Diag
   }
   if (last.relayError) {
     if (last.status === 502) {
-      const why = DOWN[last.relayError];
+      const why = DOWN[last.relayError] ?? (last.relayError.startsWith('HPE_') ? 'its answer is not valid HTTP' : undefined);
       return { side: 'server', summary: `Your server did not answer the relay at ${clock(last)}: ${why ? `${why} (${last.relayError})` : last.relayError}.`, next: 'Check that the server is running and that the relay was given the right URL. Then start the relay again and connect once more.' };
     }
     return { side: 'unknown', summary: `The ${nameOf(last)} at ${clock(last)} did not get past the relay: ${last.relayError}.`, next: 'Your server did not see this request. Try to connect once more.' };
+  }
+  if (last.fault) {
+    return {
+      side: 'server',
+      summary: `Your server's answer to ${nameOf(last)} at ${clock(last)} (HTTP ${String(last.status).padStart(3, '0')}) is broken: ${last.fault}.`,
+      next: /Content-Length/.test(last.fault)
+        ? 'Content-Length must count bytes, not characters: "ü" is two bytes. Leave the header to your framework, or use Buffer.byteLength(text) in Node.js and len(text.encode()) in Python. A proxy that changes the body must change the header too.'
+        : /Content-Encoding/.test(last.fault)
+          ? 'Look for a proxy that unpacks the answer and leaves the header, or a server that sets the header without compressing.'
+          : 'Hosts differ in what they make of this, so correct it first. Look at the code or the proxy that writes this answer.',
+    };
   }
   if (last.brokenOff?.by === 'client') {
     const waited = seconds(last.brokenOff.ms);

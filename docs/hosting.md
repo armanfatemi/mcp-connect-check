@@ -54,6 +54,10 @@ A visitor is one IPv4 address or one IPv6 /64. The limits are kept in memory,
 so two copies of the page each have their own. A full check sends about ten
 requests.
 
+When a name has several addresses, only the one a request goes to is counted.
+An address at its limit is left out, and the check uses the others. Checks that
+run at the same moment can go over an address's limit by a few requests.
+
 ## Size of the machine
 
 Measured on 2026-12-24 with Node.js 24 on an Apple Silicon Mac, with a test

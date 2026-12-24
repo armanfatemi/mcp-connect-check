@@ -18,11 +18,17 @@ export interface Job {
   timeoutMs: number;
 }
 
-/** Asks the page whether one more connection to this destination is fine. It answers, or ends the check. */
+/** Asks the page whether one more request to this destination is fine. It answers with the addresses that may be used, or ends the check. */
 export interface Connect {
   type: 'connect';
   host: string;
   addresses: string[];
+}
+
+/** Tells the page which address a request went to. */
+export interface Contacted {
+  type: 'contacted';
+  address: string;
 }
 
 /** Cut every string short: a server can put megabytes into a field that ends up in a finding. */
@@ -34,18 +40,19 @@ function clip<T>(v: T): T {
 }
 
 const job = workerData as Job;
-const post = (m: Message | Connect) => parentPort!.postMessage(m);
+const post = (m: Message | Connect | Contacted) => parentPort!.postMessage(m);
 const strangers = job.forStrangers;
 const guard: Guard = { allow: job.allowLocal ? () => true : isPublicAddress, ports: strangers?.ports };
 if (strangers) {
   guard.resolve = publicNames(strangers.dns);
-  const waiting: (() => void)[] = []; // answered in the order asked
-  parentPort!.on('message', () => waiting.shift()!());
+  const waiting: ((addresses: string[]) => void)[] = []; // answered in the order asked
+  parentPort!.on('message', (addresses: string[]) => waiting.shift()!(addresses));
   guard.admit = (host, addresses) =>
     new Promise((r) => {
       waiting.push(r);
       post({ type: 'connect', host, addresses });
     });
+  guard.contacted = (address) => post({ type: 'contacted', address });
 }
 guardRequests(guard);
 
