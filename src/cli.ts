@@ -32,6 +32,7 @@ Check options:
   --host <id>       Host to act as (default: claude, the claude.ai custom connector)
                     "all" checks every host and prints one line each
   --login           Sign in through your browser, to test the steps after sign-in.
+                    Use it when the connection fails after you approved.
                     Tools are listed, never called. Tokens stay in memory.
   --client-id <id>  Test a client that you registered by hand, as if you had typed
                     its ID into the host. Nothing is registered. Its secret is
@@ -89,7 +90,7 @@ function claudeCode(prompt: string): Promise<void> {
   });
 }
 
-async function runFix(entered: string | undefined, host: HostId, timeoutMs: number, allowLocal: boolean, client?: ManualClient): Promise<number> {
+async function runFix(entered: string | undefined, host: HostId, timeoutMs: number, allowLocal: boolean, login: boolean, client?: ManualClient): Promise<number> {
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   const url = (entered ?? (tty ? await ask('Address of your MCP server: ') : '')).trim();
   if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) {
@@ -100,6 +101,8 @@ async function runFix(entered: string | undefined, host: HostId, timeoutMs: numb
   return fixLoop({
     url,
     host,
+    login,
+    flags: allowLocal ? ' --allow-local' : '',
     check: (login, at) => runCheck(at, { host, timeoutMs, allowLocal, client, login: login ? terminalLogin() : undefined }),
     stack: (r) => detectStack(r, process.cwd()),
     write: (s) => void process.stdout.write(s),
@@ -247,9 +250,13 @@ async function main(argv: string[]): Promise<number> {
   if (values.report && !/\.(md|html)$/.test(values.report)) return usage('--report needs a file name ending in .md or .html.');
   if (positionals[0] === 'fix') {
     if (all) return usage('fix works with one host at a time.');
-    return runFix(positionals[1], hosts[0], timeoutMs, values['allow-local'], client);
+    const ignored = (['no-register', 'report', 'json', 'from-cloud'] as const).find((o) => values[o]);
+    if (ignored) return usage(`fix does not take --${ignored}. Leave out the word fix: npx mcp-connect-check <server-url> --${ignored}${ignored === 'report' ? ' <file>' : ''}`);
+    if (positionals.length > 2) return usage(`One address at a time. This is one too many: ${positionals[2]}`);
+    return runFix(positionals[1], hosts[0], timeoutMs, values['allow-local'], values.login, client);
   }
-  if (!isWebUrl(positionals[0])) return usage(noUrl(positionals[0]));
+  if (!isWebUrl(positionals[0])) return usage(positionals[1] ? `Unknown command: ${positionals[0]}. The commands are fix, explain, web, record and relay. To check a server, give only its address.` : noUrl(positionals[0]));
+  if (positionals.length > 1) return usage(`One address at a time. This is one too many: ${positionals[1]}`);
   const reports: Report[] = [];
   for (const host of hosts) {
     reports.push(
@@ -266,9 +273,15 @@ async function main(argv: string[]): Promise<number> {
       }),
     );
   }
-  if (values.report) await writeFile(values.report, values.report.endsWith('.html') ? shareableHtml(reports) : shareableMarkdown(reports));
   const text = all ? formatSummary(reports) : formatText(reports[0], values.verbose);
   process.stdout.write((values.json ? JSON.stringify(all ? reports : reports[0], null, 2) : text) + '\n');
+  if (values.report) {
+    try {
+      await writeFile(values.report, values.report.endsWith('.html') ? shareableHtml(reports) : shareableMarkdown(reports));
+    } catch (e) {
+      return usage(`The report was not written: ${(e as Error).message}`);
+    }
+  }
   if (values.report) process.stderr.write(`Report written to ${values.report}. Read it through before you share it.\n`);
   // A missing client ID counts too: the host cannot connect as things are, and scripts ask exactly that.
   return reports.some((r) => r.verdict === 'fail' || r.verdict === 'needs-client-id') ? 1 : 0;

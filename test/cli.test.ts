@@ -114,6 +114,10 @@ test('wrong input gets one clear line, not a stack trace', async (t) => {
     [['example.com/mcp'], /^Not a URL: example\.com\/mcp\. Did you mean https:\/\/example\.com\/mcp\?$/],
     [['check', 'localhost:3000/mcp'], /Did you mean http:\/\/localhost:3000\/mcp\?$/],
     [['chekc'], /^Not a URL: chekc$/],
+    [['fixx', 'https://example.com/mcp'], /^Unknown command: fixx\. The commands are fix, /],
+    [['https://example.com/mcp', 'https://example.com/other'], /^One address at a time\./],
+    [['fix', 'https://example.com/mcp', '--no-register'], /^fix does not take --no-register\./],
+    [['fix', 'https://example.com/mcp', '--report', 'r.md'], /^fix does not take --report\. .*--report <file>$/],
     [['https://example.com/mcp', '--timeout', 'soon'], /^--timeout needs a whole number/],
     [['web', '--port', '99999'], /^--port needs a whole number/],
     [['record', '--port', port], /^Port \d+ is in use\. Choose another one with --port\.$/],
@@ -131,4 +135,41 @@ test('wrong input gets one clear line, not a stack trace', async (t) => {
 test('--version prints the version of the package', async () => {
   const { version } = JSON.parse(await readFile(path.join(import.meta.dirname, '..', 'package.json'), 'utf8'));
   assert.deepEqual(await cli(['--version']), { code: 0, out: `${version}\n`, err: '' });
+});
+
+test('a report that cannot be written does not cost the result', async () => {
+  const r = await against([], ['--report', path.join(os.tmpdir(), 'mcc-no-such-folder', 'r.md')]);
+  assert.equal(r.code, 2);
+  assert.match(r.out, /Result: no problems found/);
+  assert.match(r.err, /^The report was not written: ENOENT[^\n]*\n$/);
+});
+
+test('--host all does not call a host ok when the run stopped before the end', async () => {
+  const r = await against(['registrationClosed'], ['--host', 'all', '--no-register']);
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /^  stop  claude +no failure before "redirect", the rest was not tested$/m);
+  assert.doesNotMatch(r.out, /^  ok /m);
+});
+
+test('a sign-in page that may stop the host is not reported as no problem', async () => {
+  const probe = await startProbe({ faults: ['signInPage', 'consentCsp'] });
+  try {
+    const r = await cli(['fix', probe.url, '--allow-local', '--timeout', '1500']);
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /the sign-in page may stop Claude after you approve/);
+    assert.match(r.out, /Add https:\/\/claude\.ai to form-action/);
+    assert.doesNotMatch(r.out, /No problem found/);
+    assert.match((await cli([probe.url, '--allow-local', '--host', 'all'])).out, /warn +claude .*\(warnings: authorize\)/);
+  } finally {
+    await probe.close();
+  }
+});
+
+test('the command to run next keeps --allow-local', async () => {
+  const probe = await startProbe({ faults: ['noRegistration'] });
+  try {
+    assert.match((await cli(['fix', probe.url, '--allow-local', '--timeout', '1500'])).out, /--client-id <id> --allow-local$/m);
+  } finally {
+    await probe.close();
+  }
 });

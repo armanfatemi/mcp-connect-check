@@ -151,7 +151,7 @@ function firewall(i: RecipeInput, v: Vars): Recipe[] {
           title: 'Let the host through your firewall',
           steps: [
             'Find the rule: look in the log of your firewall, CDN or proxy for the refused request. Your app log will not show it.',
-            `Exempt ${v.path} and /.well-known/ from that rule${v.ranges ? `, or allow ${v.ranges.join(' and ')}` : ''}.`,
+            `${i.finding.cause === 'ua-blocked' && i.finding.step === 'auth.server' ? 'On the sign-in server, exempt /.well-known/, the registration endpoint and the token endpoint' : `Exempt ${v.path} and /.well-known/`} from that rule${v.ranges ? `, or allow ${v.ranges.join(' and ')}` : ''}.`,
           ],
           docs: v.ranges ? ['https://platform.claude.com/docs/en/api/ip-addresses'] : [],
         },
@@ -485,7 +485,7 @@ const CALLBACK_SETTING: Partial<Record<NonNullable<Stack['idp']>, string>> = {
 
 function redirect(i: RecipeInput, v: Vars): Recipe[] {
   const perServer = v.redirect.includes('{callback_id}');
-  const add = (i.stack.idp && CALLBACK_SETTING[i.stack.idp]) ?? "Add it to the client's allowed redirect URIs on your sign-in server.";
+  const add = (i.stack.idp && CALLBACK_SETTING[i.stack.idp]) ?? 'On your sign-in server, add it to the allowed redirect URIs (callback addresses), for this client or for all clients.';
   const copy = perServer
     ? `Copy the exact address from your server's page in ${v.hostName}. It has this form, with an ID of its own for each server.`
     : `Copy it exactly. Most sign-in servers compare the whole address.${v.anyPort ? ' The port changes with every sign-in, so allow any port.' : ''}`;

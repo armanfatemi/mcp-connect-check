@@ -13,6 +13,10 @@ import type { Stack } from './stack.ts';
 export interface FixOptions {
   url: string;
   host: HostId;
+  /** Sign in from the first check on. */
+  login?: boolean;
+  /** Options that a command shown for the next check needs too, such as --allow-local. */
+  flags?: string;
   check(login: boolean, url: string): Promise<Report>;
   stack(report: Report): Promise<Stack>;
   write(text: string): void;
@@ -81,7 +85,7 @@ function trusted(recipe: Recipe, f: Finding): Recipe {
  * A prompt for a coding agent working in the server's project. The server must
  * not get to write instructions into it, so what it says is only in one block.
  */
-export function agentPrompt(r: Report, recipes: Recipe[]): string {
+export function agentPrompt(r: Report, recipes: Recipe[], flags = ''): string {
   const f = r.findings.at(-1)!;
   const url = shareableText(r.url, r.url);
   return `${HOSTS[r.host].short} cannot connect to the remote MCP server built from this project. Find the code or configuration responsible and fix it.
@@ -100,18 +104,18 @@ Suggested fix, checked against the project's documentation but not against this 
 ${recipes.map((x) => formatRecipe(trusted(x, f))).join('\n')}
 Make the smallest change that fixes this. If the cause is outside this project (firewall, DNS, an identity provider's settings), change nothing and say what to do there. Do not deploy. Say whether the change has to be deployed before it takes effect.
 
-After it is live, this command checks it: ${command(url, r.host)}${url === r.url ? '' : '\n(A part of the address that looks like a key was left out here.)'}
+After it is live, this command checks it: ${command(url, r.host, flags)}${url === r.url ? '' : '\n(A part of the address that looks like a key was left out here.)'}
 `;
 }
 
 export async function fixLoop(o: FixOptions): Promise<number> {
   const name = HOSTS[o.host].short;
-  let login = false;
+  let login = o.login ?? false;
   let url = o.url;
   let before: Finding | undefined;
   const warnings = async (r: Report) => {
     const stack = await o.stack(r);
-    for (const f of r.findings.filter((x) => x.status === 'warn')) {
+    for (const f of r.findings.filter((x) => x.status === 'warn').sort((a, b) => Number(!!b.suspect) - Number(!!a.suspect))) {
       o.write(`\nWorth fixing too: ${f.summary}\n\n${recipesFor({ finding: f, report: r, stack }).map(formatRecipe).join('\n')}`);
     }
   };
@@ -122,7 +126,8 @@ export async function fixLoop(o: FixOptions): Promise<number> {
 
     if (r.verdict === 'pass') {
       if (before) o.write(`\nFixed: ${before.summary}\n`);
-      o.write(`\n${name} can connect. Every step worked, up to listing the tools.\n${url === o.url ? '' : `Enter this address in ${name}: ${plainText(url)}\n`}`);
+      const suspect = r.findings.some((f) => f.suspect);
+      o.write(`\n${suspect ? `Every step worked here, but the sign-in page may still stop ${name}. See the first point below.` : `${name} can connect. Every step worked, up to listing the tools.`}\n${url === o.url ? '' : `Enter this address in ${name}: ${plainText(url)}\n`}`);
       await warnings(r);
       o.write(`\nIf ${name} still refuses, find out which side stops:\n  ${command(url, 'claude', '', 'relay')}\n`);
       return 0;
@@ -131,12 +136,13 @@ export async function fixLoop(o: FixOptions): Promise<number> {
     if (r.verdict === 'stopped') {
       if (before) o.write(`\nFixed: ${before.summary}\n`);
       before = undefined;
-      o.write(`\nNo problem found up to this point: ${last.summary}\n`);
+      if (last.suspect) o.write(`\nEvery step before sign-in worked, but the sign-in page may stop ${name} after you approve.\n\n${wrap(last.summary, '  ')}\n\n${wrap(last.why!, '  ')}\n\nHow to fix it:\n\n${wrap(last.fix!, '  ')}\n`);
+      else o.write(`\nNo problem found up to this point: ${last.summary}\n`);
       // A warning may be why sign-in was not completed.
       if (login || !o.ask) await warnings(r);
       const signIn = !/--allow-local/.test(last.fix ?? '') && (last.step === 'authorize' || (last.step === 'token' && !login && /--login/.test(last.fix ?? '')));
       if (!signIn || !o.ask) {
-        o.write(last.fix ? `${last.fix}\n` : '');
+        if (!last.suspect) o.write(last.fix ? `${last.fix}\n` : '');
         return 0;
       }
       const a = await o.ask('\n[Enter] sign in and test the rest   [q] stop here: ');
@@ -151,7 +157,7 @@ export async function fixLoop(o: FixOptions): Promise<number> {
     if (same) o.write('\nStill the same problem. Is the change saved, deployed and running at this address? Settings on a CDN or firewall can take a minute.\n');
     if (!same || before!.summary !== last.summary) o.write(problem(last, recipes));
     before = last;
-    if (last.status === 'need') o.write(`When you have the client ID, test it (set ${SECRET_ENV} first if it has a secret):\n\n  ${command(url, o.host, ' --client-id <id>', 'fix')}\n\n`);
+    if (last.status === 'need') o.write(`When you have the client ID, test it (set ${SECRET_ENV} first if it has a secret):\n\n  ${command(url, o.host, ` --client-id <id>${o.flags ?? ''}`, 'fix')}\n\n`);
     if (!o.ask) return 1;
 
     // A client is created by a person at the sign-in server: there is no code to change.
@@ -164,9 +170,9 @@ export async function fixLoop(o: FixOptions): Promise<number> {
       continue;
     }
     if (!forAgent) continue;
-    if (a.startsWith('a') && o.agent) await o.agent(agentPrompt(r, recipes));
+    if (a.startsWith('a') && o.agent) await o.agent(agentPrompt(r, recipes, o.flags));
     else if (a.startsWith('p')) {
-      o.write(`\n${agentPrompt(r, recipes)}`);
+      o.write(`\n${agentPrompt(r, recipes, o.flags)}`);
       await o.ask('\n[Enter] check again: ');
     }
   }

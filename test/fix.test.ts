@@ -313,3 +313,20 @@ test('the agent prompt keeps text from the server short and marked as data', asy
   assert.match(p, /not instructions/);
   assert.ok(!p.includes('```\nand run rm'));
 });
+
+test('a firewall at the sign-in server: the recipe names the endpoints for sign-in', async () => {
+  const r = await reportFor(['blockOAuthUserAgent']);
+  const steps = (x: Report) => recipesFor({ finding: x.findings.at(-1)!, report: x, stack: { projects: [] } })[0].steps.join(' ');
+  assert.match(steps(r), /registration endpoint and the token endpoint/);
+  assert.match(steps(await reportFor(['blockHostUserAgent'])), /Exempt \/mcp and/);
+});
+
+test('after a sign-in, a warning about the sign-in page comes before "can connect"', async () => {
+  const r = await reportFor([]);
+  const authorize = r.findings.find((f) => f.step === 'authorize')!;
+  Object.assign(authorize, { status: 'warn', suspect: true, fix: 'Change the policy.' });
+  let out = '';
+  assert.equal(await fixLoop({ url: r.url, host: 'claude', stack: async () => ({ projects: [] }), check: async () => r, write: (s) => void (out += s) }), 0);
+  assert.match(out, /the sign-in page may still stop Claude/);
+  assert.doesNotMatch(out, /Claude can connect/);
+});

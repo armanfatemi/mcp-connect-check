@@ -9,7 +9,8 @@ npx mcp-connect-check fix https://your-server.example.com/mcp
 ```
 
 It connects the way Claude does, stops at the first problem, and shows how to
-fix it. For another app, add `--host chatgpt`, `cursor`, `vscode`, `codex` or
+fix it. If the server runs only on your own computer (`http://localhost…`), add
+`--allow-local`. Claude itself needs a public `https://` address. For another app, add `--host chatgpt`, `cursor`, `vscode`, `codex` or
 `claude-code`. You need Node 22.18 or later.
 
 ## I see this message
@@ -56,10 +57,10 @@ Checking http://127.0.0.1:62976/mcp as Claude …
 
 Problem: A firewall blocks the user agent Claude sends ("Claude-User"): POST /mcp returns 403 to it and 401 to a neutral one.
 
-  Claude sends "Claude-User". A bot or AI-crawler rule at your edge (AWS WAF Bot Control
-  "CategoryAI", Cloudflare bot rules, ModSecurity) stops the request before your app
-  sees it, so your app logs show nothing. Sign-in can succeed and the connection still
-  fail, because OAuth and MCP requests carry different user agents.
+  The user agent is the name a program gives itself in each request. A rule against bots
+  or AI crawlers (AWS WAF Bot Control "CategoryAI", Cloudflare bot rules, ModSecurity)
+  stops requests with this name before your app sees them, so your app's log shows
+  nothing. Sign-in can still work, because Claude uses another user agent for it.
 
 How to fix it:
 
@@ -102,7 +103,11 @@ For anything else you get general advice.
 npx mcp-connect-check web
 ```
 
-Open the address it prints. Paste the error message to see its likely causes,
+Never used a terminal? Install [Node.js](https://nodejs.org) (22.18 or later),
+open the app Terminal (Mac) or PowerShell (Windows), paste the line above and
+press Enter. If it asks whether to install the package, type `y`.
+
+Then open the address it prints. Paste the error message to see its likely causes,
 or your server's address to check it. You get the first problem in plain words,
 who has to fix it, and a message to send to your web host or developer.
 The page never registers a client and never signs in.
