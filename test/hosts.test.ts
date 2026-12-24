@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { startProbe, type Fault } from '../src/probe/server.ts';
 import { runCheck, type Report } from '../src/check/run.ts';
@@ -10,9 +12,10 @@ import { HOSTS, callbackFor, codexAcceptsEndpoints, codexCallbackId, type HostId
 /** Check a probe under a public address, without leaving this machine: DNS and fetch are answered here. */
 async function checkAt(publicBase: string, host: HostId, faults: Fault[] = [], edit: (path: string, text: string) => string = (_, t) => t): Promise<Report> {
   const probe = await startProbe({ faults, publicBase });
-  const real = { fetch: globalThis.fetch, lookup: dns.lookup };
+  const real = { fetch: globalThis.fetch, lookup: dns.lookup, https: https.request };
   dns.lookup = (async () => [{ address: '203.0.113.7', family: 4 }]) as unknown as typeof dns.lookup;
   syncBuiltinESMExports();
+  https.request = ((url: string, o: http.RequestOptions, cb: (res: http.IncomingMessage) => void) => http.request(`http://127.0.0.1:${probe.port}${new URL(url).pathname}`, { ...o, agent: false }, cb)) as unknown as typeof https.request;
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input));
     const res = await real.fetch(`http://127.0.0.1:${probe.port}${u.pathname}${u.search}`, init);
@@ -24,6 +27,7 @@ async function checkAt(publicBase: string, host: HostId, faults: Fault[] = [], e
   } finally {
     globalThis.fetch = real.fetch;
     dns.lookup = real.lookup;
+    https.request = real.https;
     syncBuiltinESMExports();
     await probe.close();
   }

@@ -32,7 +32,8 @@ step-by-step questions, so these were made without asking.
    legacy by default, as the hosts do, and reports a modern-only server as
    a failure for legacy hosts.
    *Partly superseded by 27: Codex sends `2025-06-18`, and Claude Code asks
-   for 2026-07-28 first from v2.1.323.*
+   for 2026-07-28 first from v2.1.323. Superseded by 32 for how the check
+   opens the connection.*
 7. **Technology.** TypeScript on Node, run directly with Node's type
    stripping during development, compiled with `tsc` for the package. No
    runtime dependencies in check mode. Tests with `node:test`.
@@ -267,7 +268,7 @@ step-by-step questions, so these were made without asking.
       cloud stands in for them.
     - Not done here: a server that speaks only 2026-07-28 still fails for
       Claude Code, although Claude Code can use it. That needs the
-      `server/discover` probe.
+      `server/discover` probe. *(Done in 32.)*
     - Run read-only against 26 public vendor servers as Claude, ChatGPT and
       Codex. Claude's results did not change. One new failure: Codex with
       api.ahrefs.com, which codex#52997 reports for that same server.
@@ -359,3 +360,38 @@ step-by-step questions, so these were made without asking.
       each kind of URL at a private address, where no connection may arrive.
       Each kind is first tried with the address allowed, to show that the test
       would notice.
+32. **Open the connection as the host does (2026-12-24).** Hosts now ask for
+    2026-07-28 with `server/discover` before they send `initialize`. The check
+    sent only `initialize`, so it failed servers Claude Code can use, and passed
+    servers it cannot.
+    - `opens` in `src/hosts.ts` says for each host what it sends first and what
+      it does with a server that speaks only 2026-07-28, with the source. The
+      later steps use the version the host ends up with.
+    - **What breaks Claude Code was seen, not assumed.** 2.1.323, 2.1.345,
+      2.1.354 and 2.1.358 ran against local servers with about 50 different
+      answers to `server/discover`. Any 4xx or 5xx, HTML, bad JSON or a cut
+      connection is harmless: it goes on with `initialize`. So the check says
+      nothing about those. A missing answer costs 5 seconds: a warning. It
+      fails on error -32022 that names 2026-07-28 or only later versions, and
+      on a server that claims 2026-07-28 and then refuses it.
+    - **claude-code#116260 is not a missing fallback.** That server answers 400
+      and leaves the request body unread, so the *next* request on the same
+      connection fails. A new connection works, and `fetch` in Node does not
+      show it. The check therefore sends both requests over one connection
+      with `node:http`, and calls it a failure only if it happens twice while
+      a new connection works. It is a failure for Claude Code and a warning
+      for Claude and ChatGPT, whose use of connections is not known.
+    - **`modern-only` still fails for Claude**, whose docs say some connections
+      cannot do it. It is a warning for ChatGPT, where nothing says so.
+    - A server may answer `server/discover` without a token and `initialize`
+      with 401 (docsmcp.googleapis.com). Claude's sign-in is then checked as
+      before. Claude Code does connect without signing in; the check says that
+      the tools may ask for it and that it did not look.
+    - Not checked: ChatGPT's "discover response was inconsistent". Two forum
+      threads have it, and neither has a cause.
+    - Compared with the version before on 38 public servers, read-only, as
+      Claude and Claude Code: 71 of 76 results are the same. asdlc.io speaks
+      only 2026-07-28 (now passes for Claude Code, and has the right cause for
+      Claude), Microsoft's releasecommunications server is the one in #116260
+      (now fails for Claude Code, warns for Claude), and docsmcp.googleapis.com
+      is described above (now a warning for Claude Code).

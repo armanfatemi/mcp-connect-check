@@ -110,7 +110,7 @@ which only ChatGPT knows.
 | `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token); for Claude, the URL uses a port other than 443. A same-host 307/308 is a warning, and so is a `trycloudflare.com` address for Claude | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121), [#1319](https://github.com/anthropics/claude-ai-mcp/issues/1319), [#1231](https://github.com/anthropics/claude-ai-mcp/issues/1231) |
 | `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`). If your own computer gets no answer, `reach` uses the same test to say whether the server is down or only blocked for you | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
 | `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one, or answers with a CAPTCHA or bot-check page | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244), [#1442](https://github.com/anthropics/claude-ai-mcp/issues/1442) |
-| `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401, or answers with a web page | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
+| `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only; the server speaks only 2026-07-28 and the host cannot use that ([more](#how-hosts-open-the-connection)); after a refused `server/discover`, the next request on the same connection fails (Claude Code; a warning for Claude and ChatGPT); `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401, or answers with a web page | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981), [claude-code#116260](https://github.com/anthropics/claude-code/issues/116260) |
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
 | `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` names a different server (a trailing slash or a shorter path is a warning). Missing metadata is only a warning when the MCP origin has authorization server metadata | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
 | `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT); for Claude, a sign-in endpoint it calls is not on port 443; for Codex, the sign-in page is on another origin than the issuer and the token endpoint, without issuer identification. For Claude, naming no scopes is a warning | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [codex#52997](https://github.com/openai/codex/issues/52997), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301), [#1155](https://github.com/anthropics/claude-ai-mcp/issues/1155) |
@@ -120,8 +120,27 @@ which only ChatGPT knows.
 | `token` | The token endpoint rejects form-encoded requests, or the code exchange fails | [claude-ai-mcp#176](https://github.com/anthropics/claude-ai-mcp/issues/176) |
 | `refresh` | Tokens expire and no refresh token is issued; refresh demands a secret from a public client | [claude-code#65036](https://github.com/anthropics/claude-code/issues/65036), [claude-ai-mcp#1237](https://github.com/anthropics/claude-ai-mcp/issues/1237) |
 | `initialize` | The first authenticated request fails, for example because a firewall let sign-in through and blocks what follows | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1420](https://github.com/anthropics/claude-ai-mcp/issues/1420) |
-| `tools.list` | `initialize` works but `tools/list` errors or never answers | [claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214) |
+| `tools.list` | The connection opens but `tools/list` errors or never answers. A server that says it speaks 2026-07-28 and then refuses it fails for Claude Code; it is a warning for Claude and ChatGPT if `initialize` works | [claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214) |
 | `capabilities` | A capability you advertise (prompts, resources) answers "Method not found" (`resources/templates/list` is a warning) | [tableau-mcp#1326](https://github.com/tableau/tableau-mcp/issues/1326) |
+
+### How hosts open the connection
+
+MCP 2026-07-28 has no `initialize`. Some hosts ask with `server/discover`
+whether a server speaks it, and go on with `initialize` if not. The check opens
+the connection the way the host you choose does, and then uses the version that
+host would use.
+
+| Host | Opens with | A server that speaks only 2026-07-28 |
+|---|---|---|
+| Claude | `server/discover` ([docs](https://claude.com/docs/connectors/building/elicitation)) | Fails: some Claude connections send `initialize` without asking |
+| Claude Code | `server/discover`, from v2.1.323 ([docs](https://code.claude.com/docs/en/mcp)) | Works |
+| ChatGPT | `server/discover` (seen in [user reports](https://community.openai.com/t/1409169), not documented) | Not known: a warning |
+| Cursor | `initialize` | Works from 3.30, if `initialize` gets error -32022 that names 2026-07-28 in `data.supported` ([staff in the forum](https://forum.cursor.com/t/172536)) |
+| VS Code, Codex | `initialize` (read in their source; Codex has 2026-07-28 behind a flag) | Fails |
+
+You do not have to support `server/discover`. Any quick error is fine, such as
+the HTTP 400 of the older SDKs. Not answering at all is a warning, because
+the host waits for it on every connection.
 
 ## Things to know before you run it
 
