@@ -2,6 +2,7 @@
 // everything a connecting client sends.
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { printable, printableJson, printableLines } from '../printable.ts';
 import { startProbe, type LogEntry, type ProbeServer } from './server.ts';
 
 export function transcriptMarkdown(entries: LogEntry[], title = 'MCP client session'): string {
@@ -20,8 +21,12 @@ export function transcriptMarkdown(entries: LogEntry[], title = 'MCP client sess
     if (e.response !== undefined) out.push('Response:', '```json', JSON.stringify(e.response, null, 2), '```');
     out.push('');
   }
-  return out.join('\n');
+  return printableLines(out.join('\n'));
 }
+
+/** One line for the terminal. Everything but the numbers comes from the client. */
+export const logLine = (e: LogEntry) =>
+  `${printable(`${String(e.seq).padStart(3)}  ${e.method.padEnd(6)} ${e.path.padEnd(48)} ${String(e.status || '…').padEnd(4)} ${describeEntry(e)}  [${(e.headers['user-agent'] ?? '').slice(0, 200)}]`)}\n`;
 
 export function describeEntry(e: LogEntry): string {
   const b = e.body as { method?: string; grant_type?: string } | undefined;
@@ -30,8 +35,8 @@ export function describeEntry(e: LogEntry): string {
   if (e.path.startsWith('/.well-known/openid-configuration')) return 'OpenID discovery';
   if (e.path === '/register') return 'dynamic client registration';
   if (e.path === '/authorize') return 'authorization request';
-  if (e.path === '/token') return `token: ${b?.grant_type ?? '?'}`;
-  if (b?.method) return `JSON-RPC ${b.method}${e.status === 401 ? ' (no token)' : ''}`;
+  if (e.path === '/token') return `token: ${String(b?.grant_type ?? '?').slice(0, 100)}`;
+  if (b?.method) return `JSON-RPC ${String(b.method).slice(0, 100)}${e.status === 401 ? ' (no token)' : ''}`;
   if (e.method === 'GET') return 'GET on MCP endpoint (opens a server-to-client stream)';
   if (e.method === 'DELETE') return 'DELETE on MCP endpoint (ends the session)';
   return '';
@@ -42,7 +47,7 @@ export async function writeTranscript(entries: LogEntry[], dir: string, name: st
   const md = path.join(dir, `${name}.md`);
   const js = path.join(dir, `${name}.json`);
   await writeFile(md, transcriptMarkdown(entries, title));
-  await writeFile(js, JSON.stringify(entries, null, 2) + '\n');
+  await writeFile(js, printableJson(JSON.stringify(entries, null, 2)) + '\n');
   return [md, js];
 }
 
@@ -52,7 +57,7 @@ export async function runRecord(o: { port: number; out: string; auth: boolean; p
     port: o.port,
     auth: o.auth,
     publicBase: o.publicBase,
-    onLog: (e) => process.stdout.write(`${String(e.seq).padStart(3)}  ${e.method.padEnd(6)} ${e.path.padEnd(48)} ${String(e.status || '…').padEnd(4)} ${describeEntry(e)}  [${e.headers['user-agent'] ?? ''}]\n`),
+    onLog: (e) => process.stdout.write(logLine(e)),
   });
   process.stdout.write(`Recording. Point your MCP client at:\n\n  ${probe.url}\n\nPress Ctrl+C to stop and write the transcript to ${o.out}/\n\n`);
   await new Promise<void>((resolve) => {

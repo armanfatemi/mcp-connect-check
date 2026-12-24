@@ -6,7 +6,7 @@ import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import { isPublicAddress, publicNames, type Guard, type Resolve } from '../src/check/guard.ts';
-import { guardRequests, request } from '../src/check/http.ts';
+import { guardRequests, oneConnection, request } from '../src/check/http.ts';
 import { runCheck } from '../src/check/run.ts';
 import { startProbe } from '../src/probe/server.ts';
 import { fakeDnsServer } from './dns.ts';
@@ -367,4 +367,25 @@ test('each connection waits until the page has counted it', async (t) => {
     assert.equal((await r).status, 200);
   }
   assert.deepEqual(asked, ['mcp.example 127.0.0.1', '127.0.0.1 127.0.0.1']);
+});
+
+test('each request is counted, also on a connection that is still open, and only the address it went to', async (t) => {
+  const s = await listen();
+  t.after(s.close);
+  const asked: string[] = [];
+  const contacted: string[] = [];
+  guardRequests({
+    allow: () => true,
+    resolve: fakeDns(['127.0.0.1', '127.0.0.2', '127.0.0.3']),
+    admit: async (host, addresses) => (asked.push(`${host} ${addresses}`), addresses.filter((a) => a !== '127.0.0.3')),
+    contacted: (a) => void contacted.push(a),
+  });
+  const url = `http://mcp.example:${s.port}/`;
+  const agent = oneConnection(new URL(url));
+  t.after(() => agent.destroy());
+  for (let i = 0; i < 3; i++) assert.equal((await request(url, { timeoutMs: 2000, agent })).status, 200);
+  assert.deepEqual(asked, ['mcp.example 127.0.0.1,127.0.0.2,127.0.0.3', 'mcp.example 127.0.0.1', 'mcp.example 127.0.0.1']);
+  assert.deepEqual(contacted, ['127.0.0.1', '127.0.0.1', '127.0.0.1']);
+  assert.equal((await request(`http://127.0.0.1:${s.port}/`, { timeoutMs: 2000 })).status, 200);
+  assert.equal(contacted.length, 4);
 });

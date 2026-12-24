@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { startProbe } from '../src/probe/server.ts';
-import { writeTranscript } from '../src/probe/record.ts';
+import { logLine, writeTranscript } from '../src/probe/record.ts';
 
 test('record mode captures a full session from the official SDK client', async () => {
   const probe = await startProbe({ auth: false });
@@ -50,6 +51,25 @@ test('record mode redacts bearer tokens and OAuth secrets', async () => {
     const dump = JSON.stringify(probe.log);
     assert.ok(!dump.includes('secret-token-value'));
     assert.ok(!dump.includes('abcdefsecret'));
+  } finally {
+    await probe.close();
+  }
+});
+
+test('record mode shows what a client sent without the terminal obeying it', async () => {
+  const probe = await startProbe({ auth: false });
+  try {
+    await new Promise((resolve, reject) => {
+      const headers = { 'content-type': 'application/json', 'user-agent': 'client\x9b2J' };
+      http.request(probe.url, { method: 'POST', headers }, (r) => r.resume().on('end', resolve)).on('error', reject)
+        .end(Buffer.from(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'x\x1b]52;c;eA==\x07\u202e\n  1  forged' })));
+    });
+    const line = logLine(probe.log[0]);
+    assert.match(line, /JSON-RPC x\?\]52;c;eA==\?\?\?  1  forged  \[client\?2J\]\n$/);
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'mcc-'));
+    const files = await writeTranscript(probe.log, dir, 't');
+    for (const f of files) assert.doesNotMatch(await readFile(f, 'utf8'), /[\x00-\x09\x0b-\x1f\x7f-\x9f\u202e]/);
+    assert.deepEqual(JSON.parse(await readFile(files[1], 'utf8')), probe.log);
   } finally {
     await probe.close();
   }

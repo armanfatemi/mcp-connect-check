@@ -550,3 +550,27 @@ step-by-step questions, so these were made without asking.
       which a normal lookup finds. It would also send the hostname to two more
       companies by default, which `--from-cloud` does only when asked. A failed
       lookup is now repeated once, except on the page for strangers.
+39. **A relay that no server can end (2026-12-24).** A security review found
+    that a wrong `Content-Length` ended the relay and lost the recording.
+    - **The host gets what it would get without the relay**, as far as that is
+      possible, else a 502. The recording names the fault, and the fault is the
+      verdict when nothing worked after it.
+    - **One connection per request to the server.** On a shared one, bytes left
+      over from a broken answer spoiled the next request, and the wrong one was
+      blamed. The price: faults that need a shared connection (32) do not show
+      in the relay. The check looks for those.
+    - **The recording is written every second**, not only at the end. That also
+      covers a kill and a full memory, which no handler can catch.
+    - **Everything kept has a limit.** The first 200 requests stay, because they
+      show how it began, and so do the latest 1800. In between, requests that
+      belong to no connection go first. Codes and tokens are kept as hashes; one
+      in use counts as new. After a state was forgotten, the relay no longer
+      says that a state was changed.
+    - **Pages are changed as bytes** (latin1), so any encoding survives.
+    - Text is cut before it is redacted. The last word of a cut text goes too,
+      because half a secret may not look like one.
+    - **The web page counts the address a request goes to**, not all that a name
+      lists. Else one name could use up the limits of eight other sites. Requests
+      on a connection that is still open are now counted too.
+    - `record` shows control characters from a client as `?`.
+    - Not limited: the log of `record`, and the number of open connections.

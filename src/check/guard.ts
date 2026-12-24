@@ -114,8 +114,10 @@ export interface Guard {
   /** The only ports to connect to. Leave out for any. */
   ports?: number[];
   resolve?: Resolve;
-  /** Called before each connection, once its addresses are allowed. The connection waits for it. */
-  admit?(host: string, addresses: string[]): Promise<void>;
+  /** Called before each request, once its addresses are allowed. The request waits for it, and uses only the addresses it gives back, if any. */
+  admit?(host: string, addresses: string[]): Promise<string[] | void>;
+  /** Called for each address that a request really goes to. */
+  contacted?(address: string): void;
 }
 
 export interface Refusal {
@@ -149,12 +151,13 @@ export function guardedLookup(url: string, g: Guard): LookupFunction {
     const checked = async () => {
       const found = await (g.resolve ?? systemNames)(hostname);
       if (!found.length || !found.every((a) => g.allow(a.address, port))) throw Object.assign(new Error(NOT_PUBLIC.message), { code: NOT_PUBLIC.code });
-      await g.admit?.(hostname, found.map((a) => a.address));
-      return found;
+      const admitted = await g.admit?.(hostname, found.map((a) => a.address));
+      return admitted ? found.filter((a) => admitted.includes(a.address)) : found;
     };
+    // On the next tick, when the request has its socket and can see which address it tries.
     checked().then(
-      (found) => (options.all ? callback(null, found) : callback(null, found[0].address, found[0].family)),
-      (err) => callback(err, '', 0),
+      (found) => process.nextTick(() => (options.all ? callback(null, found) : callback(null, found[0].address, found[0].family))),
+      (err) => process.nextTick(() => callback(err, '', 0)),
     );
   };
 }

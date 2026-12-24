@@ -84,8 +84,14 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
   const failed = (error: HttpResult['error']): HttpResult => ({ ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error });
   const refused = guard && refuseUrl(url, guard);
   if (refused) return failed(refused);
-  const ip = literalIp(url);
-  if (ip) await guard?.admit?.(ip, [ip]); // for a name, the lookup does this
+  const g = guard;
+  // For a new connection to a name, the lookup asks. An address in the URL, or a connection that is still open, has none.
+  const kept = Object.values(o.agent?.freeSockets ?? {}).flat()[0]?.remoteAddress;
+  const known = literalIp(url) ?? kept;
+  if (g && known) {
+    await g.admit?.(new URL(url).hostname.replace(/^\[|\]$/g, ''), [known]);
+    g.contacted?.(known);
+  }
   const stop = new AbortController();
   const connecting = o.connectMs ? setTimeout(() => stop.abort(), o.connectMs) : undefined;
   return new Promise((resolve) => {
@@ -138,6 +144,8 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
     );
     req.on('socket', (s) => s.once(new URL(url).protocol === 'https:' ? 'secureConnect' : 'connect', () => clearTimeout(connecting)));
     req.on('close', () => clearTimeout(connecting));
+    // A connection tries the addresses of a name one after the other, until one answers.
+    if (g?.contacted && !known) req.on('socket', (s) => s.on('connectionAttempt', (address: string) => g.contacted!(address)));
     req.on('error', (e) => answered || resolve(failed(errCode(e))));
     req.on('close', () => answered || resolve(failed({ code: 'ECONNRESET', message: 'the connection closed without an answer' })));
     req.end(o.body);
