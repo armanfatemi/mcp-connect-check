@@ -87,6 +87,46 @@ export const SOURCES = {
     'https://github.com/anthropics/claude-ai-mcp/issues/962',
     'Sign-in opens <host>/authorize instead of the advertised authorization_endpoint (404).',
   ),
+  port443: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1319',
+    'On port 8443 no packet arrives from Claude; the same server works on 443. A collaborator: custom connectors only reach servers on port 443.',
+    '2026-12-23',
+  ),
+  port443SignIn: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1155',
+    'MCP server and authorization server on port 8443. A collaborator: claude.ai connects to both on port 443 only.',
+    '2026-12-23',
+  ),
+  quickTunnel: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1231',
+    'Sign-in completes, then no request with the token arrives, on every trycloudflare.com address tried. The same server worked on its own domain.',
+    '2026-12-23',
+  ),
+  allScopes: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1399',
+    'No scopes_supported in the resource metadata: Claude requested every scope the authorization server lists, which answered invalid_scope. Listing the right scopes fixed it.',
+    '2026-12-23',
+  ),
+  allScopesKeycloak: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1084',
+    'The same with Keycloak: no scope in the 401 or the resource metadata, then invalid_scope before any sign-in page.',
+    '2026-12-23',
+  ),
+  mcpAsHttpx: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1385',
+    'Server log: Claude sends initialize to the MCP endpoint as python-httpx/0.28.1.',
+    '2026-12-23',
+  ),
+  codexOrigin: S(
+    'https://github.com/openai/codex/issues/52997',
+    'X Ads and Ahrefs: Codex refuses to sign in because the authorization endpoint is on another origin than the issuer.',
+    '2026-12-23',
+  ),
+  codexOriginWebull: S(
+    'https://github.com/openai/codex/issues/61229',
+    'Webull: the same refusal, in the desktop app.',
+    '2026-12-23',
+  ),
   asPathMetadata: S(
     'https://github.com/anthropics/claude-ai-mcp/issues/1301',
     'Authorization server issuer has a path; client stops after metadata fetch.',
@@ -103,7 +143,7 @@ export const SOURCES = {
 
 /** The issue threads behind each step, cited when a finding names none of its own. */
 export const STEP_SOURCES: Record<string, SourceKey[]> = {
-  reach: ['ipv4Only'],
+  reach: ['ipv4Only', 'port443'],
   network: ['cloudBlocked'],
   firewall: ['wafClaudeUser', 'wafMozilla'],
   transport: ['legacySse'],
@@ -128,15 +168,18 @@ export const DOCS = {
   claudeLazyAuth: 'https://claude.com/docs/connectors/building/lazy-authentication',
   claudeAddUnlisted: 'https://claude.com/docs/connectors/custom/add-unlisted',
   claudeIps: 'https://platform.claude.com/docs/en/api/ip-addresses',
-  chatgptAuth: 'https://developers.openai.com/apps-sdk/build/auth',
+  chatgptAuth: 'https://developers.openai.com/plugins/build/auth',
   chatgptServer: 'https://developers.openai.com/plugins/build/mcp-server',
-  cursorMcp: 'https://cursor.com/docs/mcp',
+  cursorMcp: 'https://docs.grok.com/build/agents-window/mcp',
   vscodeMcp: 'https://code.visualstudio.com/api/extension-guides/ai/mcp',
   codexMcp: 'https://learn.chatgpt.com/docs/extend/mcp',
+  codexIssuerBinding: 'https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/rmcp-client/src/oauth/issuer_binding.rs',
+  quickTunnels: 'https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/',
   specAuth: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization',
   specTransport: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/transports',
   specVersioning: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning',
   rfc9728: 'https://www.rfc-editor.org/rfc/rfc9728',
   rfc8414: 'https://www.rfc-editor.org/rfc/rfc8414',
+  rfc9207: 'https://www.rfc-editor.org/rfc/rfc9207',
   rfc8252: 'https://www.rfc-editor.org/rfc/rfc8252#section-7.3',
 } as const;

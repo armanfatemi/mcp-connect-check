@@ -1,7 +1,8 @@
 // Fix recipes: the exact change for a cause, on a given stack.
 //
 // Checked against each project's documentation or source on 2026-12-23; the
-// SDK and nginx ones were also run (scripts/verify-recipes.ts). Where nothing
+// SDK and nginx ones were also run (scripts/verify-recipes.ts), except the one
+// for port 443. Where nothing
 // specific is known, the check's own fix is used, never a guess.
 import type { Cause, Finding, Report } from '../check/run.ts';
 import { ANTHROPIC_EGRESS, HOSTS, concreteRedirect } from '../hosts.ts';
@@ -25,9 +26,14 @@ interface Vars {
   origin: string;
   path: string;
   url: string;
-  /** Anthropic's ranges, when the host is Claude; other hosts' ranges are not known here. */
+  /** Anthropic's ranges, when the host is Claude. */
   ranges?: string[];
+  /** Where the host publishes its ranges, when they are too many to list. */
+  rangesUrl?: string;
+  /** The callback as people have to allow it. */
   redirect: string;
+  /** The host picks a new port for its callback at every sign-in. */
+  anyPort: boolean;
   hostName: string;
 }
 
@@ -64,7 +70,8 @@ type PerProject = Partial<Record<ProjectKind, (v: Vars) => Omit<Recipe, 'title'>
 
 function firewall(i: RecipeInput, v: Vars): Recipe[] {
   const from = v.ranges ? ` and ip.src in {${v.ranges.join(' ')}}` : '';
-  const scope = v.ranges ? '' : ' This rule covers everyone, because the addresses this host connects from are not known here. Limit it to your MCP path and /.well-known/.';
+  const limit = v.rangesUrl ? `Limit it to the addresses in ${v.rangesUrl}, which change, or to your MCP path and /.well-known/.` : 'Limit it to your MCP path and /.well-known/.';
+  const scope = v.ranges ? '' : ` This rule covers everyone. ${limit}`;
   switch (i.stack.edge) {
     case 'cloudflare':
       return [
@@ -261,8 +268,12 @@ function registration(i: RecipeInput, v: Vars): Recipe[] {
 }
 
 function redirect(i: RecipeInput, v: Vars): Recipe[] {
+  const perServer = v.redirect.includes('{callback_id}');
   const add = i.stack.idp === 'auth0' ? 'Auth0: Applications > your app > Settings > Allowed Callback URLs.' : i.stack.idp === 'entra' ? 'Entra: App registrations > your app > Authentication > Add Redirect URI > Web.' : "Add it to the client's allowed redirect URIs on your sign-in server.";
-  return [{ title: `Allow ${v.hostName}'s callback address`, steps: [add, 'Copy it exactly. Most sign-in servers compare the whole address.'], code: v.redirect, docs: [] }];
+  const copy = perServer
+    ? `Copy the exact address from your server's page in ${v.hostName}. It has this form, with an ID of its own for each server.`
+    : `Copy it exactly. Most sign-in servers compare the whole address.${v.anyPort ? ' The port changes with every sign-in, so allow any port.' : ''}`;
+  return [{ title: `Allow ${v.hostName}'s callback address`, steps: [add, copy], code: v.redirect, docs: [] }];
 }
 
 function refresh(i: RecipeInput): Recipe[] {
@@ -286,6 +297,24 @@ function perProject(table: PerProject, title: string, i: RecipeInput, v: Vars): 
   });
 }
 
+/** For a server, or a sign-in server, that Claude cannot reach because of its port. */
+function port443(i: RecipeInput): Recipe[] {
+  const at = new URL(i.finding.address ?? i.report.url);
+  const old = at.port || '8443';
+  return [
+    {
+      title: `Serve ${at.hostname} on port 443`,
+      steps: [
+        `If a router forwards port ${old} to your server, forward port 443 to it instead.`,
+        `If something else already uses port 443, let it pass requests for ${at.hostname} on. For nginx, use the block below with your own certificate paths.`,
+        'Then take the port out of the address you enter, and out of "resource", "authorization_servers", "issuer" and the endpoints in your metadata.',
+      ],
+      code: `server {\n    listen 443 ssl;\n    server_name ${at.hostname};\n    ssl_certificate /path/to/fullchain.pem;\n    ssl_certificate_key /path/to/privkey.pem;\n    location / {\n        proxy_pass https://127.0.0.1:${old};\n        proxy_http_version 1.1;\n        proxy_buffering off;\n        proxy_read_timeout 3600s;\n        proxy_set_header Host $host;\n    }\n}`,
+      docs: ['https://claude.com/docs/connectors/custom/add-unlisted', DOC.nginx],
+    },
+  ];
+}
+
 const cloudMessage = (v: Vars): Recipe => ({
   title: 'Ask your hosting provider to stop filtering these addresses',
   steps: ['First check your own firewall. If it is not the cause, send your provider this:'],
@@ -302,12 +331,15 @@ export function recipesFor(i: RecipeInput): Recipe[] {
     path: u.pathname,
     url: u.origin + u.pathname,
     ranges: host.id === 'claude' ? ANTHROPIC_EGRESS.split(' and ') : undefined,
-    redirect: concreteRedirect(host.redirectUris[0]),
+    rangesUrl: host.egressUrl,
+    redirect: i.report.facts?.redirectUri ?? concreteRedirect(host.redirectUris[0]),
+    anyPort: host.redirectUris[0].includes('{port}'),
     hostName: host.short,
   };
   const project = (t: PerProject, title: string) => perProject(t, title, i, v);
   const viaNginx = i.stack.edge === 'nginx' ? [nginx(v)] : [];
   const by: Partial<Record<Cause, () => Recipe[]>> = {
+    port: () => port443(i),
     'ua-blocked': () => firewall(i, v),
     'bot-challenge': () => botCheck(i, v),
     blocked: () => firewall(i, v),
