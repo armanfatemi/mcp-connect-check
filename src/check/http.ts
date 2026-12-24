@@ -35,6 +35,15 @@ export interface ReqOptions {
   peekMs?: number;
   /** Stop reading after this many characters (default MAX_BODY). */
   maxBody?: number;
+  /** Send this over the agent's connections, for requests that must share one. */
+  agent?: Agent;
+}
+
+export type Agent = http.Agent;
+
+/** One connection, used again for the next request as long as the server keeps it open. */
+export function oneConnection(url: URL): Agent {
+  return new (url.protocol === 'https:' ? https : http).Agent({ keepAlive: true, maxSockets: 1 });
 }
 
 function errCode(e: unknown): { code: string; message: string } {
@@ -78,7 +87,7 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
       {
         method: o.method ?? 'GET',
         headers: { 'user-agent': o.userAgent ?? NEUTRAL_UA, ...(o.headers ?? {}) },
-        agent: false,
+        agent: o.agent ?? false,
         signal: AbortSignal.timeout(o.timeoutMs),
         lookup: guard && guardedLookup(url, guard),
       },
@@ -94,6 +103,7 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
           const headers = new Headers();
           for (const [k, v] of Object.entries(res.headers)) if (v !== undefined) headers.set(k, String(v));
           resolve({ ok: true, status: res.statusCode ?? 0, headers, contentType: headers.get('content-type') ?? '', text, ms: Date.now() - t0, bodyTimedOut });
+          if (o.agent && res.complete) return; // leave the connection to the next request
           body.destroy();
           req.destroy();
         };
@@ -124,7 +134,7 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
 }
 
 export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
-  if (guard) return plainRequest(url, o);
+  if (guard || o.agent) return plainRequest(url, o);
   const t0 = Date.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), o.timeoutMs);
@@ -262,6 +272,18 @@ export function initializeBody(id: number, protocolVersion: string, clientInfo: 
     method: 'initialize',
     params: { protocolVersion, capabilities: {}, clientInfo },
   });
+}
+
+/** The first protocol version without `initialize`: every request says for itself which version it is. */
+export const MODERN = '2026-07-28';
+
+export function modernRequest(id: number | string, method: string, clientInfo: { name: string; version: string }): { headers: Record<string, string>; body: string } {
+  const _meta = {
+    'io.modelcontextprotocol/protocolVersion': MODERN,
+    'io.modelcontextprotocol/clientInfo': clientInfo,
+    'io.modelcontextprotocol/clientCapabilities': {},
+  };
+  return { headers: { 'mcp-protocol-version': MODERN, 'mcp-method': method }, body: JSON.stringify({ jsonrpc: '2.0', id, method, params: { _meta } }) };
 }
 
 export const MCP_POST_HEADERS = {

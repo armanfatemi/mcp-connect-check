@@ -458,6 +458,11 @@ export function recipesFor(i: RecipeInput): Recipe[] {
       i.stack.projects.some((p) => p.kind === 'ts-v2')
         ? [{ title: `${PROJECT_NAME['ts-v2']}: answer older clients too`, steps: ["createMcpHandler does this by default. Remove { legacy: 'reject' } from its options."], docs: [DOC.ts2Legacy] }]
         : [],
+    // The older SDKs refuse 2026-07-28 by themselves, and hosts then use initialize.
+    'modern-broken': () =>
+      i.stack.projects
+        .filter((p) => p.kind === 'ts-v1' || p.kind === 'python-v1')
+        .map((p) => ({ title: `${PROJECT_NAME[p.kind]}: leave server/discover to the SDK`, steps: ['This SDK version does not speak 2026-07-28. Remove your own answer to server/discover. The SDK then refuses it, and hosts go on with initialize.'], docs: [DOC.ts2Legacy] })),
     'legacy-sse': () => project(STREAMABLE, 'serve Streamable HTTP'),
     'reply-unreadable': () => viaNginx,
     'tools-hang': () => [...viaNginx, ...project(STATELESS, 'answer without sessions')],

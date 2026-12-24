@@ -11,6 +11,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { runCheck, type Cause, type Report, type StepId } from '../src/check/run.ts';
 import { recipesFor } from '../src/fix/recipes.ts';
+import type { HostId } from '../src/hosts.ts';
 import type { ProjectKind, Stack } from '../src/fix/stack.ts';
 import { startProbe } from '../src/probe/server.ts';
 
@@ -72,12 +73,12 @@ async function serve(cmd: string, args: string[], cwd: string, port: number): Pr
 }
 
 const outcome = (r: Report, step: StepId) => r.findings.find((f) => f.step === step)?.status ?? `stopped at ${r.findings.at(-1)!.step}: ${r.findings.at(-1)!.summary}`;
-const check = (url: string) => runCheck(url, { allowLocal: true, timeoutMs: 5000 });
+const check = (url: string, host?: HostId) => runCheck(url, { allowLocal: true, timeoutMs: 5000, host });
 
 // --- servers around each recipe ---
 type Build = (url: string, port: number, issuer: string) => string;
 
-const ts = (kind: 'ts-v2' | 'ts-v1', what: 'before' | 'host' | 'stateless' | 'auth'): Build => (url, port, issuer) => {
+const ts = (kind: 'ts-v2' | 'ts-v1', what: 'before' | 'host' | 'stateless' | 'auth' | 'no-legacy' | 'own-discover'): Build => (url, port, issuer) => {
   const v2 = kind === 'ts-v2';
   const imports = v2
     ? `import { createMcpExpressApp } from '@modelcontextprotocol/express';\nimport { toNodeHandler } from '@modelcontextprotocol/node';\nimport { createMcpHandler, McpServer } from '@modelcontextprotocol/server';`
@@ -85,7 +86,10 @@ const ts = (kind: 'ts-v2' | 'ts-v1', what: 'before' | 'host' | 'stateless' | 'au
   const app = what === 'before' ? 'const app = createMcpExpressApp();' : code(kind, 'host-check', url);
   const stateless = code(kind, 'tools-error', url);
   const v1Handler = stateless.replace('app.post("/mcp", async (req, res) => {', 'const handler = async (req, res) => {').replace(/\}\);$/, '};');
-  const route = what !== 'auth' ? stateless : `${v2 ? 'const node = toNodeHandler(createMcpHandler(buildServer));\nconst handler = (req, res) => void node(req, res, req.body);' : v1Handler}
+  // Answers server/discover by hand, in front of an SDK that does not know 2026-07-28.
+  const ownDiscover = `app.post('/mcp', (req, res, next) => req.body?.method !== 'server/discover' ? next() : res.json({ jsonrpc: '2.0', id: req.body.id, result: { resultType: 'complete', supportedVersions: ['2026-07-28'], capabilities: { tools: {} }, ttlMs: 0, cacheScope: 'private' } }));\n`;
+  const plain = what === 'no-legacy' ? stateless.replace('createMcpHandler(buildServer)', "createMcpHandler(buildServer, { legacy: 'reject' })") : (what === 'own-discover' ? ownDiscover : '') + stateless;
+  const route = what !== 'auth' ? plain : `${v2 ? 'const node = toNodeHandler(createMcpHandler(buildServer));\nconst handler = (req, res) => void node(req, res, req.body);' : v1Handler}
 const oauthMetadata = await (await fetch('${issuer}/.well-known/oauth-authorization-server')).json();
 const verifier = { verifyAccessToken: async () => { throw new Error('no'); } };
 ${code(kind, 'no-challenge', url)}`;
@@ -124,6 +128,7 @@ interface Case {
   step: StepId;
   want: 'pass' | Cause;
   local?: boolean;
+  host?: HostId;
 }
 
 const [ts2, ts1, py2, py1, fast] = await Promise.all([
@@ -147,6 +152,13 @@ const cases: Case[] = (
   { name: `${kind} stateless recipe`, dir, build: b('stateless'), step: 'tools.list', want: 'pass', local: true },
   { name: `${kind} sign-in metadata recipe`, dir, build: b('auth'), step: 'auth.resource', want: 'pass' },
 ]);
+// The recipe for both is to take the addition away, which leaves the stateless server.
+cases.push(
+  { name: 'ts-v2 without older versions', dir: ts2, build: ts('ts-v2', 'no-legacy'), step: 'transport', want: 'modern-only', local: true },
+  { name: 'ts-v1 with its own server/discover', dir: ts1, build: ts('ts-v1', 'own-discover'), step: 'tools.list', want: 'modern-broken', local: true, host: 'claude-code' },
+  { name: 'ts-v1 leaves server/discover to the SDK', dir: ts1, build: ts('ts-v1', 'stateless'), step: 'tools.list', want: 'pass', local: true, host: 'claude-code' },
+  { name: 'python-v1 leaves server/discover to the SDK', dir: py1, build: py('python-v1', 'stateless'), step: 'tools.list', want: 'pass', local: true, host: 'claude-code' },
+);
 
 const issuer = await startProbe({});
 let bad = 0;
@@ -163,7 +175,7 @@ async function one(c: Case): Promise<void> {
     const file = path.join(c.dir, `${c.name.replace(/\W+/g, '_')}.${isPy ? 'py' : 'mjs'}`);
     await writeFile(file, c.build(url, port, issuer.base));
     const log = await serve(isPy ? path.join(c.dir, 'bin', 'python') : process.execPath, [file], c.dir, port);
-    const r = await check(url);
+    const r = await check(url, c.host);
     const last = r.findings.at(-1)!;
     const ok = c.want === 'pass' ? outcome(r, c.step) === 'pass' && !(c.step === 'auth.resource' && outcome(r, 'auth.challenge') !== 'pass') : last.cause === c.want;
     say(ok, c.name, `${outcome(r, c.step)} (last: ${last.step} ${last.cause ?? ''} ${last.summary})\n${log().slice(-600)}`);

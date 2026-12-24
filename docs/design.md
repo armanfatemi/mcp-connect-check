@@ -23,7 +23,7 @@ first `fail`. Steps run in the order a host performs them:
 |---|---|---|
 | 1 | `reach` | DNS, TCP, TLS (certificate valid, not expired, hostname matches). HTTPS required for hosted connectors; plain HTTP allowed only on loopback, for fixtures. |
 | 2 | `firewall` | Sends the same unauthenticated request with a neutral user agent and with each user agent the host sends (Claude: `Claude-User` for MCP, `python-httpx/0.28.1` for OAuth). If the neutral one passes and a host one is blocked (403, 429, 5xx from an edge, HTML challenge), fail. |
-| 3 | `transport` | POST `initialize` with `Accept: application/json, text/event-stream`. Accepts 200 (JSON or SSE) or 401. Detects legacy HTTP+SSE (POST 404/405, GET returns `text/event-stream` with an `endpoint` event) and modern-only servers (400 to a legacy `initialize`). |
+| 3 | `transport` | Opens as the host does (`opens` in `src/hosts.ts`): `server/discover` first and then `initialize`, both over one connection, or only `initialize`, with `Accept: application/json, text/event-stream`. Accepts 200 (JSON or SSE) or 401. Detects legacy HTTP+SSE (POST 404/405, GET returns `text/event-stream` with an `endpoint` event) and modern-only servers (-32022 or -32020 to a legacy `initialize`). |
 | 4 | `auth.challenge` | On 401: `WWW-Authenticate: Bearer` with `resource_metadata`. Missing parameter is a warning for Claude (it does not try the path-specific well-known URI). |
 | 5 | `auth.resource` | RFC 9728 metadata: fetched, JSON, `resource` identical to the server URL, `authorization_servers` present. |
 | 6 | `auth.server` | RFC 8414 / OIDC metadata via path insertion. `issuer` must equal the `authorization_servers` entry exactly. `S256` must be in `code_challenge_methods_supported`. |

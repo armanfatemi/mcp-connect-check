@@ -8,18 +8,23 @@ import {
   BROWSER_UA,
   MAX_METADATA,
   MCP_POST_HEADERS,
+  MODERN,
   NEUTRAL_UA,
   botChallenge,
   initializeBody,
   looksBlocked,
+  modernRequest,
+  oneConnection,
   parseSse,
   parseWwwAuthenticate,
   request,
   resolveName,
   rpcFromResponse,
   tryJson,
+  type Agent,
   type ChallengeVendor,
   type HttpResult,
+  type RpcMessage,
 } from './http.ts';
 import { CLOUD_FIX, cloudFinding, cloudReach, type CloudOptions } from './cloud.ts';
 import { isLoopback, listenForCallback, parsePasted, type LoginOptions } from '../login.ts';
@@ -58,6 +63,9 @@ export const CAUSES = [
   'bot-challenge',
   'host-check',
   'modern-only',
+  'modern-broken',
+  'discover-spoils',
+  'discover-slow',
   'initialize-error',
   'reply-unreadable',
   'legacy-sse',
@@ -164,6 +172,12 @@ interface Ctx {
   initResult?: Record<string, unknown>;
   sessionId?: string;
   negotiatedVersion?: string;
+  /** The host ends up on 2026-07-28 with this server: no `initialize`, no session. */
+  modern?: boolean;
+  /** What `initialize` gave, when the host uses 2026-07-28 but others of its connections do not. */
+  legacy?: Pick<Ctx, 'initResult' | 'sessionId' | 'negotiatedVersion'>;
+  /** The opening was already warned about, before sign-in. */
+  openingWarned?: boolean;
   authorizeResult?: Finding;
   login?: LoginOptions;
   cloud?: CloudOptions;
@@ -555,24 +569,270 @@ async function stepFirewall(c: Ctx): Promise<Finding> {
   };
 }
 
-async function stepTransport(c: Ctx): Promise<Finding> {
-  const step: StepId = 'transport';
+/** How long to wait for an answer to `server/discover`. Claude Code gives up after 5 s; Claude's docs ask for "a second or two". */
+const DISCOVER_TIMEOUT_MS = 5000;
+
+interface Opened {
+  /** The answer that decides how it goes on: to `server/discover` if the host uses 2026-07-28, else to `initialize`. */
+  r: HttpResult;
+  rpc?: RpcMessage;
+  evidence: string[];
+  /** Something about the opening itself. A failure ends the step; a warning replaces its pass. */
+  finding?: Finding;
+}
+
+function useLegacy(c: Ctx, r: HttpResult, result: Record<string, unknown>): void {
+  c.modern = false;
+  c.initResult = result;
+  c.sessionId = r.headers.get('mcp-session-id') ?? undefined;
+  c.negotiatedVersion = String(result.protocolVersion ?? '');
+}
+
+function useModern(c: Ctx, result: Record<string, unknown>): void {
+  const meta = result._meta as Record<string, unknown> | undefined;
+  c.modern = true;
+  c.initResult = { protocolVersion: MODERN, capabilities: result.capabilities, serverInfo: meta?.['io.modelcontextprotocol/serverInfo'] };
+  c.sessionId = undefined;
+  c.negotiatedVersion = MODERN;
+}
+
+/** Ask with `server/discover`. The rules are those of the official client SDK, which Claude Code uses. */
+async function discover(c: Ctx, evidence: string[], agent?: Agent): Promise<{ says: 'modern' | 'legacy' | 'slow' | 'contradicts'; r: HttpResult; result?: Record<string, unknown> }> {
+  for (let again = false; ; again = true) {
+    const id = `server-discover-${rpcSeq++}`;
+    const { headers, body } = modernRequest(id, 'server/discover', c.host.clientInfo);
+    const r = await request(c.url.toString(), {
+      method: 'POST',
+      headers: { ...MCP_POST_HEADERS, ...(c.accessToken ? { authorization: `Bearer ${c.accessToken}` } : {}), ...headers },
+      body,
+      userAgent: c.host.mcpUserAgent,
+      timeoutMs: Math.min(c.timeoutMs, DISCOVER_TIMEOUT_MS),
+      rpcId: id,
+      agent,
+    });
+    evidence.push(`POST server/discover (${MODERN}): ${describe(r)}`);
+    if (r.error?.code === 'TIMEOUT' || r.bodyTimedOut) return { says: 'slow', r };
+    const msg = rpcFromResponse(r, id);
+    const versions = msg?.result?.supportedVersions;
+    if (r.status === 200 && msg?.id === id && msg.result?.capabilities && Array.isArray(versions) && versions.includes(MODERN)) return { says: 'modern', r, result: msg.result };
+    const offered = msg?.error?.code === -32022 ? namedVersions(msg) : [];
+    if (!offered.some((v) => v >= MODERN)) return { says: 'legacy', r };
+    if (again || !offered.includes(MODERN)) return { says: 'contradicts', r };
+  }
+}
+
+function namedVersions(m: RpcMessage | undefined): string[] {
+  const v = (m?.error?.data as { supported?: unknown } | undefined)?.supported;
+  return Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [];
+}
+
+async function sendInitialize(c: Ctx, evidence: string[], agent?: Agent, note = ''): Promise<{ r: HttpResult; rpc?: RpcMessage; good: boolean }> {
   const id = rpcSeq++;
   const r = await request(c.url.toString(), {
     method: 'POST',
-    headers: MCP_POST_HEADERS,
+    headers: authHeaders(c),
     body: initializeBody(id, c.host.protocolVersion, c.host.clientInfo),
     userAgent: c.host.mcpUserAgent,
     timeoutMs: c.timeoutMs,
     rpcId: id,
+    agent,
   });
-  const evidence = [`POST initialize (${c.host.protocolVersion}): ${describe(r)}`];
+  evidence.push(`POST initialize (${c.host.protocolVersion})${note}: ${describe(r)}`);
+  const rpc = r.ok ? rpcFromResponse(r, id) : undefined;
+  return { r, rpc, good: r.status === 401 || (r.status === 200 && !!rpc?.result) };
+}
+
+/** Only a server without the older versions answers `initialize` like this. -32020 is its error for a request without the new headers. */
+const refusesOldVersions = (m: RpcMessage | undefined): boolean => m?.error?.code === -32022 || m?.error?.code === -32020;
+
+/** Open the connection the way the host does, and leave `c` on the protocol the host ends up with. */
+async function open(c: Ctx, step: StepId): Promise<Opened> {
+  const evidence: string[] = [];
+  const { first, modernOnly } = c.host.opens;
+  if (first === 'initialize') {
+    const old = await sendInitialize(c, evidence);
+    if (!refusesOldVersions(old.rpc)) return { ...old, evidence };
+    if (modernOnly === 'if-refused-by-name' && namedVersions(old.rpc).includes(MODERN)) {
+      const d = await discover(c, evidence);
+      if (d.says === 'modern') {
+        useModern(c, d.result!);
+        return { r: d.r, evidence };
+      }
+      if (d.r.status === 401) return { r: d.r, evidence };
+    }
+    return { ...old, evidence, finding: onlyModern(c, step, old.rpc!, evidence) };
+  }
+
+  // The host sends both over one connection, and that can matter: see spoils().
+  const agent = oneConnection(c.url);
+  let d, old;
+  try {
+    d = await discover(c, evidence, agent);
+    if (d.says === 'modern' && modernOnly === 'works') {
+      useModern(c, d.result!);
+      return { r: d.r, evidence };
+    }
+    if (d.says === 'contradicts' && modernOnly === 'works') return { r: d.r, evidence, finding: contradicts(c, step, 'fail', evidence) };
+    old = await sendInitialize(c, evidence, agent);
+  } finally {
+    agent.destroy();
+  }
+  let finding: Finding | undefined;
+  if (!old.good && !refusesOldVersions(old.rpc)) {
+    const alone = await sendInitialize(c, evidence, undefined, ' on a new connection');
+    if (alone.good && (await spoils(c, evidence))) finding = spoiled(c, step, old.r, evidence);
+    old = alone;
+  }
+  if (d.says === 'modern') {
+    if (refusesOldVersions(old.rpc)) {
+      finding = onlyModern(c, step, old.rpc!, evidence);
+      if (finding.status === 'fail') return { ...old, evidence, finding };
+    } else if (!old.good || old.r.status === 401) return { ...old, evidence }; // server/discover may be open to everyone, and the rest not
+    if (old.rpc?.result) {
+      useLegacy(c, old.r, old.rpc.result);
+      c.legacy = { initResult: c.initResult, sessionId: c.sessionId, negotiatedVersion: c.negotiatedVersion };
+    }
+    useModern(c, d.result!);
+    return { r: d.r, evidence, finding };
+  }
+  if (refusesOldVersions(old.rpc)) {
+    // It wants a sign-in before it says more. Claude Code then offers to sign in; it does not try initialize.
+    if (d.r.status === 401 && modernOnly !== 'fails') return { r: d.r, evidence };
+    return { ...old, evidence, finding: onlyModern(c, step, old.rpc!, evidence, d.r.status === 401 ? undefined : d.r) };
+  }
+  if (d.says === 'contradicts') finding ??= contradicts(c, step, 'warn', evidence);
+  if (d.says === 'slow') finding ??= slowDiscover(c, step, evidence);
+  return { ...old, evidence, finding };
+}
+
+/** Once more, so that one bad answer from a busy server is not taken for a pattern. */
+async function spoils(c: Ctx, evidence: string[]): Promise<boolean> {
+  const agent = oneConnection(c.url);
+  try {
+    await discover(c, evidence, agent);
+    // A server may close the connection after an error. That is fine, and by now the close has arrived.
+    await new Promise((ok) => setTimeout(ok, 200));
+    return !(await sendInitialize(c, evidence, agent)).good;
+  } finally {
+    agent.destroy();
+  }
+}
+
+function spoiled(c: Ctx, step: StepId, r: HttpResult, evidence: string[]): Finding {
+  const shown = c.host.id === 'claude-code';
+  return {
+    step,
+    status: shown ? 'fail' : 'warn',
+    cause: 'discover-spoils',
+    summary: `The server refuses server/discover, and then the next request on the same connection fails too: initialize got ${r.ok ? `HTTP ${r.status}` : r.error?.message}. On a new connection, initialize works.`,
+    why: `${c.host.short} first asks for the newest protocol version with server/discover. A refusal is fine, but the request that follows on that connection has to work. The usual reason that it does not: the server or a proxy sends the error without reading the rest of the request, and takes what is left for the start of the next one.${shown ? '' : ` Claude Code fails on this. Whether ${c.host.short} does depends on how it uses connections, which is not documented.`}`,
+    fix: 'Read the whole request body before you answer with an error, or close the connection after that answer (Connection: close). Look first at whatever rejects an unknown MCP-Protocol-Version header: a proxy rule, or code that runs before your MCP server.',
+    hosts: ['claude-code', 'claude', 'chatgpt'],
+    sources: src('probeSpoilsConnection'),
+    docs: [DOCS.specModernTransport],
+    inferred: !shown,
+    evidence,
+  };
+}
+
+function contradicts(c: Ctx, step: StepId, status: 'fail' | 'warn', evidence: string[]): Finding {
+  return {
+    step,
+    status,
+    cause: 'modern-broken',
+    summary: 'The server refuses server/discover with "Unsupported protocol version", but the versions it names do not lead to one that works.',
+    why: `${c.host.short} takes this answer as a sign of a server that speaks ${MODERN} or newer. ${status === 'fail' ? 'It asks again with a version from the list, if it knows one, and gives up when that is refused. It does not go back to initialize.' : 'initialize works here, but a client may not get that far.'}`,
+    fix: `Answer server/discover with a result that has ${MODERN} in supportedVersions. If your server does not speak that version, name only the versions it does speak in the error's data.supported.`,
+    hosts: ['claude-code', 'claude', 'chatgpt'],
+    docs: [DOCS.specVersioning],
+    inferred: status === 'warn',
+    evidence,
+  };
+}
+
+function slowDiscover(c: Ctx, step: StepId, evidence: string[]): Finding {
+  return {
+    step,
+    status: 'warn',
+    cause: 'discover-slow',
+    summary: `The server never answers server/discover, only initialize. ${c.host.short} waits for that answer each time it connects.`,
+    why: `${c.host.short} asks for the newest protocol version first, and goes on with initialize when no answer comes.${c.host.id === 'claude-code' ? ' Claude Code waits 5 seconds.' : ''}`,
+    fix: 'Answer methods you do not know at once, with the JSON-RPC error -32601 (Method not found).',
+    hosts: ['claude-code', 'claude', 'chatgpt'],
+    docs: [c.host.id === 'claude' ? DOCS.claudeVersions : DOCS.specVersioning],
+    inferred: c.host.id === 'chatgpt',
+    evidence,
+  };
+}
+
+/** `probe` is the answer to server/discover, when the host asked and it was no use. */
+function onlyModern(c: Ctx, step: StepId, refusal: RpcMessage, evidence: string[], probe?: HttpResult): Finding {
+  const { modernOnly, first } = c.host.opens;
+  const { short, protocolVersion, id } = c.host;
+  const versions = namedVersions(refusal);
+  const common = {
+    step,
+    cause: 'modern-only' as const,
+    summary: `The server rejects protocol version ${protocolVersion}${versions.length ? `; it supports only ${versions.join(', ')}` : ` (${refusal.error!.code} ${refusal.error!.message ?? ''})`}.`,
+    fix: 'Run the server in dual-era mode (answer initialize as well as per-request metadata). Most SDKs have a legacy or stateless-compat switch.',
+    hosts: ALL_HOSTS,
+    evidence,
+  };
+  if (probe) {
+    return {
+      ...common,
+      status: 'fail',
+      summary: `${common.summary} It does not answer server/discover either (${probe.ok ? `HTTP ${probe.status}` : probe.error?.message}).`,
+      why: `${short} asks with server/discover first. Without a usable answer it goes on with initialize, which this server refuses. The ${MODERN} specification requires servers to answer server/discover.`,
+      fix: `Answer server/discover with supportedVersions and capabilities. If your server does have it, look for something in between that changes the request: a filter that drops JSON keys with a dot in them removes the version from _meta.`,
+      docs: [DOCS.specVersioning],
+    };
+  }
+  if (modernOnly === 'unknown') {
+    return {
+      ...common,
+      status: 'warn',
+      why: `${short} asks with server/discover and can use ${MODERN}, so this may well work. Whether all its connections ask first is not documented, and hosts such as VS Code and Codex cannot connect.`,
+      docs: [DOCS.specVersioning],
+      inferred: true,
+    };
+  }
+  if (modernOnly === 'if-refused-by-name') {
+    return {
+      ...common,
+      status: 'fail',
+      why: `${short} opens with initialize. It moves on to ${MODERN} only when the server refuses that with error -32022, names ${MODERN} in data.supported, and then answers server/discover.`,
+      fix: `Refuse initialize with HTTP 400 and error -32022, with "data": {"supported": ["${MODERN}"]}. Or answer initialize too, which older clients need.`,
+      docs: [DOCS.cursorModern, DOCS.specVersioning],
+      inferred: true,
+    };
+  }
+  return {
+    ...common,
+    status: 'fail',
+    why:
+      first === 'server/discover'
+        ? `${short} asks with server/discover and can use ${MODERN}, but its docs say that some of its connections send initialize without asking, and that a server with only ${MODERN} cannot answer them.`
+        : `${short} opens with a legacy initialize at ${protocolVersion}. A server that speaks only the ${MODERN} revision rejects it, and legacy clients have no way to move forward.`,
+    docs: id === 'claude' ? [DOCS.claudeVersions, DOCS.specVersioning] : [DOCS.specVersioning],
+  };
+}
+
+async function stepTransport(c: Ctx): Promise<Finding> {
+  const step: StepId = 'transport';
+  const { r, rpc, evidence, finding } = await open(c, step);
+  if (finding?.status === 'fail') return finding;
+  c.openingWarned = !!finding;
   const vendor = botChallenge(r);
   if (vendor) return challenged(c, step, 'POST initialize', r, vendor, evidence);
   if (r.status === 401) {
     c.authRequired = true;
     c.wwwAuth = parseWwwAuthenticate(r.headers.get('www-authenticate'));
-    return { step, status: 'pass', summary: 'Streamable HTTP endpoint; it asks for sign-in (401).', evidence };
+    return finding ?? { step, status: 'pass', summary: 'Streamable HTTP endpoint; it asks for sign-in (401).', evidence };
+  }
+  if (c.modern) {
+    c.authRequired = false;
+    return finding ?? { step, status: 'pass', summary: `Streamable HTTP endpoint, no sign-in required (protocol ${MODERN}).`, evidence };
   }
   if (r.status === 421 || (r.status === 403 && /invalid host/i.test(r.text))) {
     return {
@@ -587,23 +847,8 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
-  const rpc = r.ok ? rpcFromResponse(r, id) : undefined;
   if (rpc?.error) {
-    const e = rpc.error as { code?: number; message?: string; data?: { supported?: string[] } };
-    if (e.code === -32022) {
-      return {
-        step,
-        status: 'fail',
-        cause: 'modern-only',
-        summary: `The server rejects protocol version ${c.host.protocolVersion}${e.data?.supported ? `; it supports only ${e.data.supported.join(', ')}` : ''}.`,
-        why: `${c.host.short} opens with a legacy initialize at ${c.host.protocolVersion}. A server that speaks only the 2026-07-28 revision rejects it, and legacy clients have no way to move forward.`,
-        fix: 'Run the server in dual-era mode (answer initialize as well as per-request metadata). Most SDKs have a legacy or stateless-compat switch.',
-        hosts: ALL_HOSTS,
-        docs: [DOCS.specVersioning],
-        inferred: true,
-        evidence,
-      };
-    }
+    const e = rpc.error;
     return {
       step,
       status: 'fail',
@@ -621,10 +866,8 @@ async function stepTransport(c: Ctx): Promise<Finding> {
     const msg = rpc;
     if (msg?.result) {
       c.authRequired = false;
-      c.initResult = msg.result;
-      c.sessionId = r.headers.get('mcp-session-id') ?? undefined;
-      c.negotiatedVersion = String(msg.result.protocolVersion ?? '');
-      return { step, status: 'pass', summary: `Streamable HTTP endpoint, no sign-in required (${r.contentType.split(';')[0]}).`, evidence };
+      useLegacy(c, r, msg.result);
+      return finding ?? { step, status: 'pass', summary: `Streamable HTTP endpoint, no sign-in required (${r.contentType.split(';')[0]}).`, evidence };
     }
     return {
       step,
@@ -1650,23 +1893,15 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
 async function stepInitialize(c: Ctx): Promise<Finding> {
   const step: StepId = 'initialize';
   if (c.initResult) {
-    return { step, status: 'pass', summary: `initialize OK (protocol ${String(c.initResult.protocolVersion)}, server ${JSON.stringify(c.initResult.serverInfo ?? {})}).` };
+    return { step, status: 'pass', summary: `${c.modern ? 'server/discover' : 'initialize'} OK (protocol ${String(c.initResult.protocolVersion)}, server ${JSON.stringify(c.initResult.serverInfo ?? {})}).` };
   }
-  const id = rpcSeq++;
-  const h = authHeaders(c);
-  const r = await request(c.url.toString(), {
-    method: 'POST',
-    headers: h,
-    body: initializeBody(id, c.host.protocolVersion, c.host.clientInfo),
-    userAgent: c.host.mcpUserAgent,
-    timeoutMs: c.timeoutMs,
-    rpcId: id,
-  });
-  const evidence = [`POST initialize with Bearer token: ${describe(r)}`];
+  const { r, rpc: msg, evidence, finding } = await open(c, step);
+  if (finding?.status === 'fail') return finding;
+  const warned = c.openingWarned ? undefined : finding;
+  if (c.modern) return warned ?? { step, status: 'pass', summary: `server/discover OK (protocol ${MODERN}).`, evidence };
   const vendor = botChallenge(r);
   if (vendor) return challenged(c, step, 'The first request after sign-in', r, vendor, evidence);
-  const msg = r.status === 200 ? rpcFromResponse(r, id) : undefined;
-  if (!msg?.result) {
+  if (r.status !== 200 || !msg?.result) {
     const blocked = looksBlocked(r);
     return {
       step,
@@ -1689,38 +1924,73 @@ async function stepInitialize(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
-  c.initResult = msg.result;
-  c.sessionId = r.headers.get('mcp-session-id') ?? undefined;
-  c.negotiatedVersion = String(msg.result.protocolVersion ?? '');
-  return { step, status: 'pass', summary: `initialize OK (protocol ${c.negotiatedVersion}).`, evidence };
+  useLegacy(c, r, msg.result);
+  return warned ?? { step, status: 'pass', summary: `initialize OK (protocol ${c.negotiatedVersion}).`, evidence };
 }
 
-async function stepToolsList(c: Ctx): Promise<Finding> {
-  const step: StepId = 'tools.list';
-  const evidence: string[] = [];
-  const n = await request(c.url.toString(), {
-    method: 'POST',
-    headers: authHeaders(c),
-    body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-    userAgent: c.host.mcpUserAgent,
-    timeoutMs: c.timeoutMs,
-  });
-  evidence.push(`POST notifications/initialized: ${describe(n)}`);
+/** One request after the opening, in the protocol the host uses with this server. */
+async function call(c: Ctx, method: string): Promise<{ r: HttpResult; msg?: RpcMessage }> {
   const id = rpcSeq++;
+  const modern = c.modern ? modernRequest(id, method, c.host.clientInfo) : undefined;
   const r = await request(c.url.toString(), {
     method: 'POST',
-    headers: authHeaders(c),
-    body: JSON.stringify({ jsonrpc: '2.0', id, method: 'tools/list', params: {} }),
+    headers: { ...authHeaders(c), ...modern?.headers },
+    body: modern?.body ?? JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
     userAgent: c.host.mcpUserAgent,
     timeoutMs: c.timeoutMs,
     rpcId: id,
   });
-  evidence.push(`POST tools/list: ${describe(r)}`);
+  return { r, msg: rpcFromResponse(r, id) };
+}
+
+async function stepToolsList(c: Ctx): Promise<Finding> {
+  const f = await listTools(c);
+  if (f.status === 'pass' && c.modern && !c.legacy && !c.accessToken) {
+    // Some servers show their tools to everyone and ask for sign-in when one is called. The check calls no tools, but initialize tells.
+    const evidence = [...(f.evidence ?? [])];
+    if ((await sendInitialize(c, evidence)).r.status !== 401) return f;
+    return {
+      step: 'tools.list',
+      status: 'warn',
+      summary: `${f.summary} But the server asks for sign-in at initialize, so the tools probably need it too. Sign-in was not checked.`,
+      why: `${c.host.short} connects without signing in, because server/discover and tools/list are open to everyone. It then has to sign in when a tool is called.`,
+      fix: 'Run the check for Claude too (--host claude). It looks at the sign-in.',
+      hosts: ['claude-code'],
+      inferred: true,
+      evidence,
+    };
+  }
+  if (f.status !== 'fail' || !c.modern || !c.legacy) return f;
+  // Only seen to break Claude Code, which never gets here: it does not try initialize as well.
+  Object.assign(c, { modern: false, ...c.legacy });
+  const old = await listTools(c);
+  if (old.status === 'fail') return old;
+  return { ...f, status: 'warn', inferred: true, evidence: [...(f.evidence ?? []), 'The same after initialize:', ...(old.evidence ?? [])] };
+}
+
+async function listTools(c: Ctx): Promise<Finding> {
+  const step: StepId = 'tools.list';
+  const evidence: string[] = [];
+  const opening = c.modern ? 'server/discover' : 'initialize';
+  let n: HttpResult | undefined;
+  if (!c.modern) {
+    n = await request(c.url.toString(), {
+      method: 'POST',
+      headers: authHeaders(c),
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+      userAgent: c.host.mcpUserAgent,
+      timeoutMs: c.timeoutMs,
+    });
+    evidence.push(`POST notifications/initialized: ${describe(n)}`);
+  }
+  const { r, msg } = await call(c, 'tools/list');
+  evidence.push(`POST tools/list${c.modern ? ` (${MODERN})` : ''}: ${describe(r)}`);
   if (r.status === 401 && c.authRequired === false) {
     // Sign-in starts at the first 401, wherever it comes. runCheck goes back to the sign-in steps.
     c.authRequired = true;
     c.wwwAuth = parseWwwAuthenticate(r.headers.get('www-authenticate'));
-    c.initResult = c.sessionId = c.negotiatedVersion = undefined;
+    c.initResult = c.sessionId = c.negotiatedVersion = c.legacy = undefined;
+    c.modern = false;
     return { step, status: 'skip', summary: 'Asks for sign-in (401).', evidence };
   }
   if (!r.ok) {
@@ -1728,7 +1998,7 @@ async function stepToolsList(c: Ctx): Promise<Finding> {
       step,
       status: 'fail',
       cause: 'tools-hang',
-      summary: `initialize succeeded, but tools/list got no answer within ${c.timeoutMs / 1000} s (${r.error?.code}).`,
+      summary: `${opening} succeeded, but tools/list got no answer within ${c.timeoutMs / 1000} s (${r.error?.code}).`,
       why: 'The host treats a connector with no tool list as unreachable ("Couldn\'t reach" or "No tools"). Common causes: the tools/list handler waits on something that never completes, the server requires session state that was lost (for example several instances behind a load balancer with in-memory sessions), or a proxy holds the response.',
       fix: 'Make tools/list answer quickly and statelessly. If you run several instances, use a stateless server or a shared session store, and keep a proxy from buffering the response.',
       hosts: ALL_HOSTS,
@@ -1738,13 +2008,26 @@ async function stepToolsList(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
-  const msg = rpcFromResponse(r, id);
   if (!msg || msg.error || !Array.isArray(msg.result?.tools)) {
+    const got = msg?.error ? `${msg.error.code} ${msg.error.message}` : describe(r);
+    if (c.modern) {
+      return {
+        step,
+        status: 'fail',
+        cause: 'modern-broken',
+        summary: `The server says it speaks ${MODERN}, but tools/list in that version failed: ${got}.`,
+        why: `${c.host.short} uses ${MODERN} with a server that names it in its answer to server/discover. It then sends no initialize, and every request says which version it is. An answer to server/discover written by hand, on top of an SDK that does not know this version, looks like this.`,
+        fix: `Move to an SDK version that speaks ${MODERN}. Until then, answer server/discover with the JSON-RPC error -32601 (Method not found): hosts then use initialize.`,
+        hosts: ['claude-code', 'claude', 'chatgpt'],
+        docs: [DOCS.specModernTransport],
+        evidence,
+      };
+    }
     return {
       step,
       status: 'fail',
       cause: 'tools-error',
-      summary: `initialize succeeded, but tools/list failed: ${msg?.error ? `${msg.error.code} ${msg.error.message}` : describe(r)}.`,
+      summary: `initialize succeeded, but tools/list failed: ${got}.`,
       why: r.status === 400 || r.status === 404
         ? 'Often a session problem: the server issued Mcp-Session-Id on initialize and rejects the next request, which may arrive at a different instance or without the header.'
         : 'The host lists tools right after initialize; if that fails the connector shows no tools.',
@@ -1756,7 +2039,7 @@ async function stepToolsList(c: Ctx): Promise<Finding> {
     };
   }
   const tools = msg.result!.tools as unknown[];
-  if (n.ok && n.status !== 202 && n.status !== 200) {
+  if (n?.ok && n.status !== 202 && n.status !== 200) {
     return { step, status: 'warn', summary: `tools/list returned ${tools.length} tools, but notifications/initialized got HTTP ${n.status} (expected 202).`, evidence };
   }
   if (tools.length === 0) {
@@ -1774,16 +2057,7 @@ async function stepCapabilities(c: Ctx): Promise<Finding> {
   const evidence: string[] = [`advertised capabilities: ${Object.keys(caps).join(', ') || '(none)'}`];
   let templatesWarn: Finding | undefined;
   for (const [cap, method] of checks) {
-    const id = rpcSeq++;
-    const r = await request(c.url.toString(), {
-      method: 'POST',
-      headers: authHeaders(c),
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
-      userAgent: c.host.mcpUserAgent,
-      timeoutMs: c.timeoutMs,
-      rpcId: id,
-    });
-    const msg = rpcFromResponse(r, id);
+    const { r, msg } = await call(c, method);
     evidence.push(`POST ${method}: ${msg?.error ? `error ${msg.error.code} ${msg.error.message}` : describe(r)}`);
     const answer = msg?.error ? `returns ${msg.error.code} ${msg.error.message}` : `fails (${describe(r)})`;
     if (method === 'resources/templates/list' && !msg?.result) {
@@ -1807,7 +2081,7 @@ async function stepCapabilities(c: Ctx): Promise<Finding> {
         status: 'fail',
         cause: 'capability',
         summary: `The server advertises "${cap}" but ${method} ${answer}.`,
-        why: 'Clients trust the capabilities in initialize. Gateways and strict clients call every advertised list method and mark the whole server as failed when one errors, so even the tools become unusable.',
+        why: 'Clients trust the capabilities you advertise. Gateways and strict clients call every advertised list method and mark the whole server as failed when one errors, so even the tools become unusable.',
         fix: `Either stop advertising "${cap}", or implement ${method} and return an empty list when there is nothing to list.`,
         hosts: ALL_HOSTS,
         sources: src('capabilityNotHonoured'),
@@ -1893,7 +2167,7 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     if (id === 'tools.list' && c.authRequired && !c.accessToken) {
       const at = findings.findIndex((x) => x.step === 'transport');
       findings.splice(at + 1);
-      findings[at] = { ...findings[at], summary: 'Streamable HTTP endpoint; initialize is open, and it asks for sign-in at tools/list (401).', docs: [DOCS.claudeLazyAuth], evidence: [...(findings[at].evidence ?? []), ...(f.evidence ?? [])] };
+      findings[at] = { ...findings[at], summary: 'Streamable HTTP endpoint; the opening is open to everyone, and it asks for sign-in at tools/list (401).', docs: [DOCS.claudeLazyAuth], evidence: [...(findings[at].evidence ?? []), ...(f.evidence ?? [])] };
       opts.onFinding?.(findings[at]);
       i = steps.findIndex(([s]) => s === 'auth.challenge') - 1;
       continue;

@@ -5,6 +5,16 @@ import { createHash } from 'node:crypto';
 
 export type HostId = 'claude' | 'claude-code' | 'chatgpt' | 'cursor' | 'vscode' | 'codex';
 
+/** How a host finds out whether a server speaks 2026-07-28, the version without `initialize`. */
+export interface Opening {
+  first: 'initialize' | 'server/discover';
+  /**
+   * A server that speaks only 2026-07-28: it works; it works if the server refuses `initialize`
+   * with -32022 and names that version; it fails; or nothing says so (unknown).
+   */
+  modernOnly: 'works' | 'if-refused-by-name' | 'fails' | 'unknown';
+}
+
 export interface HostProfile {
   id: HostId;
   name: string;
@@ -26,6 +36,7 @@ export interface HostProfile {
   cimdAuth?: string[];
   /** The version in the `initialize` it sends. */
   protocolVersion: string;
+  opens: Opening;
   clientInfo: { name: string; version: string };
   legacySse: 'by-url-suffix' | 'fallback' | 'yes' | 'no' | 'unknown';
   /** How long the host waits for the OAuth endpoints, ms. */
@@ -56,11 +67,14 @@ export const HOSTS: Record<HostId, HostProfile> = {
     cimdClientId: 'https://claude.ai/oauth/mcp-oauth-client-metadata',
     cimdAuth: ['none'],
     protocolVersion: '2025-11-25',
+    // Documented: it asks first, but "some Claude connections" send `initialize` without asking.
+    opens: { first: 'server/discover', modernOnly: 'fails' },
     clientInfo: { name: 'Anthropic', version: '1.0.0' },
     legacySse: 'by-url-suffix',
     oauthTimeoutMs: 10_000,
     refreshTimeoutMs: 30_000,
     docs: [
+      'https://claude.com/docs/connectors/building/elicitation',
       'https://claude.com/docs/connectors/building/authentication',
       'https://claude.com/docs/connectors/building/testing',
       'https://claude.com/docs/connectors/building/troubleshooting',
@@ -82,8 +96,10 @@ export const HOSTS: Record<HostId, HostProfile> = {
     redirectUris: ['http://localhost:{port}/callback'],
     cimdClientId: 'https://claude.ai/oauth/claude-code-client-metadata',
     cimdAuth: ['none'],
-    // From v2.1.323 it asks for 2026-07-28 first, and sends this to servers that do not support that.
+    // Sent to servers that do not support 2026-07-28, which it asks for first (documented from v2.1.323).
     protocolVersion: '2025-11-25',
+    // The fallback was also tried with 2.1.323 to 2.1.358 against local servers (DECISIONS.md, 32).
+    opens: { first: 'server/discover', modernOnly: 'works' },
     clientInfo: { name: 'claude-code', version: '2.1.358' },
     legacySse: 'yes',
     docs: [
@@ -106,6 +122,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     perServer: { redirectUri: 'https://chatgpt.com/connector/oauth/{callback_id}', cimdClientId: 'https://chatgpt.com/oauth/{callback_id}/client.json' },
     cimdAuth: ['none', 'private_key_jwt'],
     protocolVersion: '2025-11-25',
+    opens: { first: 'server/discover', modernOnly: 'unknown' },
     clientInfo: { name: 'openai-mcp', version: '1.0.0' },
     legacySse: 'no',
     egressUrl: 'https://openai.com/chatgpt-connectors.json',
@@ -117,6 +134,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     ],
     lastChecked: '2026-12-23',
     inferred: {
+      opens: 'https://community.openai.com/t/1409169 and https://github.com/openai/openai-apps-sdk-examples/issues/260',
       clientInfo: 'not documented; placeholder value',
       protocolVersion: 'not documented; assumed 2025-11-25',
     },
@@ -128,11 +146,14 @@ export const HOSTS: Record<HostId, HostProfile> = {
     hosted: false,
     redirectUris: ['http://localhost:8787/callback', 'https://www.cursor.com/agents/mcp/oauth/callback'],
     protocolVersion: '2025-11-25',
+    // Since 3.30, as staff wrote in the forum on 2026-12-18.
+    opens: { first: 'initialize', modernOnly: 'if-refused-by-name' },
     clientInfo: { name: 'cursor-vscode', version: '1.0.0' },
     legacySse: 'yes',
     docs: ['https://docs.grok.com/build/agents-window/mcp'], // cursor.com/docs/mcp redirects here
     lastChecked: '2026-12-23',
     inferred: {
+      opens: 'https://forum.cursor.com/t/172536',
       clientInfo: 'not documented; placeholder value',
       protocolVersion: 'not documented; assumed 2025-11-25',
     },
@@ -145,12 +166,14 @@ export const HOSTS: Record<HostId, HostProfile> = {
     redirectUris: ['http://127.0.0.1:33418/', 'https://vscode.dev/redirect'],
     cimdClientId: 'https://vscode.dev/oauth/client-metadata.json',
     protocolVersion: '2025-11-25',
+    opens: { first: 'initialize', modernOnly: 'fails' },
     clientInfo: { name: 'Visual Studio Code', version: '1.151.1' },
     legacySse: 'fallback',
     docs: [
       'https://code.visualstudio.com/api/extension-guides/ai/mcp',
       'https://code.visualstudio.com/docs/agents/reference/mcp-configuration',
       'https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/mcp/common/mcpServerRequestHandler.ts',
+      'https://github.com/microsoft/vscode/blob/main/src/vs/platform/mcp/common/modelContextProtocol.ts',
       'https://github.com/microsoft/vscode/blob/main/src/vs/workbench/api/browser/mainThreadAuthentication.ts',
     ],
     lastChecked: '2026-12-23',
@@ -165,7 +188,8 @@ export const HOSTS: Record<HostId, HostProfile> = {
     cimdClientId: 'https://chatgpt.com/oauth/codex/client.json',
     perServer: { redirectUri: 'http://127.0.0.1:{port}/callback/{callback_id}', cimdClientId: 'https://chatgpt.com/oauth/codex/{callback_id}/client.json' },
     cimdAuth: ['none'],
-    protocolVersion: '2025-06-18', // 2026-07-28 is behind a feature flag that is off by default
+    protocolVersion: '2025-06-18', // 2026-07-28 is behind the feature flag mcp_2026_07_28, off by default
+    opens: { first: 'initialize', modernOnly: 'fails' },
     clientInfo: { name: 'codex-mcp-client', version: '0.180.0' },
     legacySse: 'no',
     oauthTimeoutMs: 30_000,

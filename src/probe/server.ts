@@ -28,6 +28,17 @@ export type Fault =
   | 'webPage' // the URL serves a web page with HTTP 200
   | 'sseBehindSignIn' // POST gets a web page, GET (legacy SSE) asks for sign-in
   | 'modernOnly' // rejects legacy initialize (2026-07-28 only)
+  | 'modernOnlyUnnamed' // the same, refusing with -32020, as for a request without the new headers (Cursor forum, 172536)
+  | 'legacyOnly' // refuses 2026-07-28 with HTTP 400, as the TypeScript SDK 1.x does
+  | 'discoverHtml400' // refuses it with an HTML page
+  | 'discover500' // crashes on server/discover
+  | 'discoverHangs' // never answers server/discover
+  | 'discoverSpoils' // refuses 2026-07-28 without reading the body, so the next request on that connection fails (claude-code#116260)
+  | 'versionBeforeSignIn' // with modernOnly: refuses older versions before it asks for sign-in
+  | 'discoverOpen' // server/discover and tools/list in 2026-07-28 need no token, the rest does (docsmcp.googleapis.com)
+  | 'discoverUntrue' // says it speaks 2026-07-28, then refuses requests in it
+  | 'discoverLoops' // refuses 2026-07-28 with -32022 and names 2026-07-28
+  | 'discoverMissing' // speaks 2026-07-28, but has no server/discover
   | 'noPkceAdvertised' // AS metadata lacks code_challenge_methods_supported
   | 'redirectToOtherHost' // MCP URL redirects to another hostname (Claude troubleshooting docs)
   | 'tokenJsonOnly' // token endpoint rejects form-encoded bodies (claude-ai-mcp#176)
@@ -133,6 +144,10 @@ const TOOLS = [
   },
 ];
 
+const MODERN = '2026-07-28'; // no handshake: each request carries its version, in a header and in _meta
+const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+const SERVER_INFO = { name: 'mcp-connect-check probe', version: '0.1.0' };
+
 const b64url = (b: Buffer) => b.toString('base64url');
 const rand = () => b64url(randomBytes(24));
 
@@ -148,6 +163,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
   const accessTokens = new Set<string>();
   const refreshTokens = new Map<string, string>(); // token -> client_id
   const sessions = new Set<string>();
+  const spoiled = new WeakSet<object>(); // connections with an unread body on them
   const sseSessions = new Map<string, http.ServerResponse>();
 
   let base = '';
@@ -463,7 +479,17 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           return finish(421);
         }
         if (faults.has('hostCheck403')) return json(403, { jsonrpc: '2.0', error: { code: -32000, message: `Invalid Host: ${req.headers.host}` }, id: null });
-        if (auth && !(faults.has('signInAtToolsList') && (body as JsonRpc)?.method !== 'tools/list')) {
+        const msg = body as JsonRpc;
+        const modern = req.headers['mcp-protocol-version'] === MODERN;
+        const refuseLegacy = () =>
+          json(400, {
+            jsonrpc: '2.0',
+            id: msg?.id ?? null,
+            error: { code: -32022, message: 'Unsupported protocol version', data: { supported: [MODERN], requested: (msg?.params as { protocolVersion?: string })?.protocolVersion } },
+          });
+        if (faults.has('versionBeforeSignIn') && !modern) return refuseLegacy();
+        const open = faults.has('discoverOpen') && modern && ['server/discover', 'tools/list'].includes(msg?.method ?? '');
+        if (auth && !open && !(faults.has('signInAtToolsList') && (body as JsonRpc)?.method !== 'tools/list')) {
           const m = /^Bearer (.+)$/i.exec(String(req.headers.authorization ?? ''));
           if (!m || !accessTokens.has(m[1])) {
             const params = faults.has('noResourceMetadataParam') || faults.has('metadataAtOriginOnly')
@@ -478,20 +504,42 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           res.end('<html><body>Blocked by managed rules</body></html>');
           return finish(403, undefined, 'blocked by simulated WAF after sign-in');
         }
-        const msg = body as JsonRpc;
+        if (faults.has('discoverSpoils')) {
+          if (spoiled.has(req.socket)) {
+            res.writeHead(400, { 'content-type': 'text/html', connection: 'close' });
+            res.end('<html><body><h1>Bad Request</h1></body></html>');
+            return finish(400, undefined, 'the unread body before it was taken for this request');
+          }
+          if (modern) spoiled.add(req.socket);
+        }
+        if (modern && (faults.has('discoverHtml400') || faults.has('discoverSpoils'))) {
+          res.writeHead(400, { 'content-type': 'text/html' });
+          res.end('<html><body><h1>Bad Request</h1></body></html>');
+          return finish(400);
+        }
         if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') {
           return json(400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+        }
+        const rpcError = (status: number, code: number, message: string, data?: unknown) => json(status, { jsonrpc: '2.0', id: msg.id ?? null, error: { code, message, ...(data ? { data } : {}) } });
+        const isDiscover = msg.method === 'server/discover';
+        if (modern && isDiscover && faults.has('discover500')) return json(500, { error: 'Internal Server Error' });
+        if (modern && isDiscover && faults.has('discoverHangs')) return finish(0, undefined, 'server/discover held open (fault: discoverHangs)');
+        if (modern && faults.has('discoverLoops')) return rpcError(400, -32022, 'Unsupported protocol version', { supported: [MODERN], requested: MODERN });
+        if (modern && (faults.has('legacyOnly') || (faults.has('discoverUntrue') && !isDiscover))) return rpcError(400, -32000, `Bad Request: Unsupported protocol version: ${MODERN} (supported versions: ${LEGACY.join(', ')})`);
+        if (modern) {
+          const meta = (msg.params?._meta ?? {}) as Record<string, unknown>;
+          if (req.headers['mcp-method'] !== msg.method || meta['io.modelcontextprotocol/protocolVersion'] !== MODERN) return rpcError(400, -32020, 'Header mismatch: Mcp-Method and MCP-Protocol-Version must match the body');
+          if (!meta['io.modelcontextprotocol/clientCapabilities']) return rpcError(400, -32602, 'Invalid params: the per-request _meta is missing clientCapabilities');
+          if (msg.method === 'initialize' || (isDiscover && faults.has('discoverMissing'))) return rpcError(404, -32601, 'Method not found');
+        } else if (faults.has('modernOnlyUnnamed')) {
+          return rpcError(400, -32020, `MCP-Protocol-Version is required; supported: ${MODERN}`);
+        } else if (faults.has('discoverMissing')) {
+          return refuseLegacy();
         }
         if (faults.has('modernOnly200') && msg.method === 'initialize') {
           return json(200, { jsonrpc: '2.0', id: msg.id ?? null, error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2026-07-28'] } } });
         }
-        if (faults.has('modernOnly') && msg.method === 'initialize') {
-          return json(400, {
-            jsonrpc: '2.0',
-            id: msg.id ?? null,
-            error: { code: -32022, message: 'Unsupported protocol version', data: { supported: ['2026-07-28'], requested: (msg.params as { protocolVersion?: string })?.protocolVersion } },
-          });
-        }
+        if (faults.has('modernOnly') && !modern) return refuseLegacy();
         if (msg.method === 'tools/list' && faults.has('toolsListHangs')) {
           // Hold the request open and never answer.
           finish(0, undefined, 'tools/list held open (fault: toolsListHangs)');
@@ -504,7 +552,8 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           return finish(202);
         }
         if (msg.method === 'resources/templates/list' && faults.has('resourceTemplatesUnauthorized')) return json(401, { error: 'unauthorized' });
-        const reply = mcpReply(msg);
+        const reply = mcpReply(msg, modern);
+        if (modern && (reply as { error?: { code: number } }).error?.code === -32601) return json(404, reply);
         const headers: Record<string, string> = {};
         if (msg.method === 'initialize') {
           const sid = rand().slice(0, 20);
@@ -528,23 +577,28 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
 
   type JsonRpc = { jsonrpc: string; id?: string | number | null; method: string; params?: Record<string, unknown> };
 
-  function mcpReply(msg: JsonRpc): unknown {
+  function capabilities(): Record<string, unknown> {
+    const out: Record<string, unknown> = { tools: { listChanged: false } };
+    if (faults.has('promptsAdvertisedNotHonoured')) out.prompts = {};
+    if (faults.has('resourceTemplatesMissing') || faults.has('resourceTemplatesUnauthorized')) out.resources = {};
+    return out;
+  }
+
+  function mcpReply(msg: JsonRpc, modern = false): unknown {
     if (msg.id === undefined) return undefined;
-    const ok = (result: unknown) => ({ jsonrpc: '2.0', id: msg.id, result });
+    const ok = (result: object) => ({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: modern ? { resultType: 'complete', ...result, ...(msg.method === 'tools/call' ? {} : { ttlMs: 0, cacheScope: 'private' }), _meta: { 'io.modelcontextprotocol/serverInfo': SERVER_INFO } } : result,
+    });
     const err = (code: number, message: string) => ({ jsonrpc: '2.0', id: msg.id, error: { code, message } });
     switch (msg.method) {
       case 'initialize': {
         const requested = String((msg.params as { protocolVersion?: string })?.protocolVersion ?? '2025-11-25');
-        const supported = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-        const capabilities: Record<string, unknown> = { tools: { listChanged: false } };
-        if (faults.has('promptsAdvertisedNotHonoured')) capabilities.prompts = {};
-        if (faults.has('resourceTemplatesMissing') || faults.has('resourceTemplatesUnauthorized')) capabilities.resources = {};
-        return ok({
-          protocolVersion: supported.includes(requested) ? requested : '2025-11-25',
-          capabilities,
-          serverInfo: { name: 'mcp-connect-check probe', version: '0.1.0' },
-        });
+        return ok({ protocolVersion: LEGACY.includes(requested) ? requested : LEGACY[0], capabilities: capabilities(), serverInfo: SERVER_INFO });
       }
+      case 'server/discover':
+        return modern ? ok({ supportedVersions: [MODERN], capabilities: capabilities() }) : err(-32601, 'Method not found');
       case 'ping':
         return ok({});
       case 'tools/list':
