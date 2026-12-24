@@ -50,13 +50,19 @@ test('a server that asks for sign-in at tools/list goes through sign-in and show
   }
 });
 
-test('sign-in asks for the resource the server names, when that is not the URL itself', async () => {
-  const probe = await startProbe({ faults: ['resourceOriginOnly'] });
-  try {
-    await runCheck(probe.url, { host: 'claude', allowLocal: true, timeoutMs: 1500 });
-    assert.equal(probe.log.find((e) => e.path === '/authorize')!.query.resource, probe.base);
-  } finally {
-    await probe.close();
+test('sign-in asks for the resource each host documents or implements', async () => {
+  for (const [host, faults, path] of [
+    ['cursor', ['resourceOriginOnly'], ''], // what the metadata names
+    ['claude', ['resourceOriginOnly'], '/mcp'], // always the connector URL
+    ['claude', ['resourceMismatch'], '/mcp'],
+  ] as const) {
+    const probe = await startProbe({ faults: [...faults] });
+    try {
+      await runCheck(probe.url, { host, allowLocal: true, timeoutMs: 1500 });
+      assert.equal(probe.log.find((e) => e.path === '/authorize')!.query.resource, probe.base + path, `${host} ${faults}`);
+    } finally {
+      await probe.close();
+    }
   }
 });
 

@@ -816,7 +816,7 @@ async function stepResource(c: Ctx): Promise<Finding> {
     // official SDKs accept both differences.
     const claude = c.host.id === 'claude';
     const lenient = slash || prefix;
-    if (lenient) c.resource = resource; // as the official SDK does
+    if (lenient && !claude) c.resource = resource; // as the official SDK does
     return {
       step,
       status: lenient ? 'warn' : 'fail',
@@ -1670,7 +1670,8 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
   const c: Ctx = {
     url,
     entered,
-    resource: entered,
+    // Claude documents sending the canonical URL (no trailing slash), whatever the metadata says.
+    resource: host.id === 'claude' ? url.toString().replace(/#.*$/, '').replace(/\/$/, '') : entered,
     host,
     timeoutMs: opts.timeoutMs ?? 10_000,
     allowLocal: opts.allowLocal ?? false,

@@ -180,7 +180,9 @@ step-by-step questions, so these were made without asking.
       so the finding quotes the rule and says what was seen. Another origin or
       a different path still fails.
     - Sign-in then asks for the `resource` the metadata names, as the official
-      TypeScript SDK does. Before, it always sent the URL as typed.
+      TypeScript SDK does. Claude is the exception: it documents sending its
+      canonical form of the connector URL, without a trailing slash. Before,
+      every host sent the URL as typed.
     - **No resource metadata is a warning when the MCP origin has authorization
       server metadata.** Claude's docs and both official SDKs fall back to it.
       A `resource_metadata` pointer that is broken still fails.
