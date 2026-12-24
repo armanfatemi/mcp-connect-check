@@ -37,6 +37,17 @@ function looksSecret(seg: string): boolean {
   return digits >= 3 || (seg.length >= 20 && /^[A-Za-z0-9]+$/.test(seg) && /[a-z]/.test(seg) && /[A-Z]/.test(seg));
 }
 
+/** An address inside a query value has a path and a query of its own. */
+function redactNested(value: string): string {
+  try {
+    const plain = decodeURIComponent(value);
+    const clean = redactText(plain);
+    return clean === plain ? value : encodeURIComponent(clean);
+  } catch {
+    return '[redacted]';
+  }
+}
+
 export function redactText(text: string): string {
   return text
     .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{6,}/gi, '$1 <redacted>')
@@ -52,8 +63,9 @@ export function redactText(text: string): string {
         .slice(q + 1)
         .split('&')
         .map((kv) => {
-          const k = kv.split('=')[0];
-          return PLAIN_QUERY.has(k) ? kv : `${k}=[redacted]`;
+          const [k, ...v] = kv.split('=');
+          if (!v.length) return '[redacted]'; // a bare key can be the secret itself
+          return PLAIN_QUERY.has(k) ? `${k}=${redactNested(v.join('='))}` : `${k}=[redacted]`;
         })
         .join('&');
       return `${path}?${query}`;

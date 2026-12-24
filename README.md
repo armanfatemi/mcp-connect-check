@@ -36,6 +36,7 @@ causes, with sources.
 | [MCP server \[url\] does not implement OAuth](docs/errors.md#mcp-server-url-does-not-implement-oauth) | firewall blocks ChatGPT; server has no sign-in; sign-in documents missing | `fix URL --host chatgpt` |
 | [It works in Claude Code but not in claude.ai](docs/errors.md#it-works-in-claude-code-but-not-in-claudeai) | firewall blocks Claude; hostname not public; scopes the sign-in server refuses | `fix URL` |
 | [No request reaches my server](docs/errors.md#no-request-reaches-my-server) | a port other than 443; requests are on other paths; firewall blocks Claude first | `URL --from-cloud` |
+| [I approved, and then nothing](docs/errors.md#i-approved-and-then-nothing) | consent page blocks the way back; redirect with 307 or 308; answer names another issuer | `relay URL` |
 | [A token is issued, then nothing](docs/errors.md#a-token-is-issued-then-nothing) | firewall blocks Claude after sign-in; server refuses the new token; trycloudflare.com address | `URL --login` |
 <!-- errors:end -->
 

@@ -121,7 +121,7 @@ which only ChatGPT knows.
 | `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT); for Claude, a sign-in endpoint it calls is not on port 443; for Codex, the sign-in page is on another origin than the issuer and the token endpoint, without issuer identification. For Claude, naming no scopes is a warning | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [codex#52997](https://github.com/openai/codex/issues/52997), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301), [#1155](https://github.com/anthropics/claude-ai-mcp/issues/1155) |
 | `register` | The registration endpoint errors; client ID metadata documents are advertised but unusable. A server that offers no registration, or not to everyone, [needs a client ID](#when-a-server-needs-a-client-id), which is a result of its own | [claude-ai-mcp#705](https://github.com/anthropics/claude-ai-mcp/issues/705) |
 | `redirect` | The host's redirect URI is not allowed (claude.ai callback; `localhost` vs `127.0.0.1`), including IdP error pages | [claude-code#91846](https://github.com/anthropics/claude-code/issues/91846) |
-| `authorize` | The authorization endpoint errors or 404s, does not know the client ID you typed, or refuses the scopes the host asks for | [claude-ai-mcp#962](https://github.com/anthropics/claude-ai-mcp/issues/962), [#1399](https://github.com/anthropics/claude-ai-mcp/issues/1399) |
+| `authorize` | The authorization endpoint errors or 404s, does not know the client ID you typed, or refuses the scopes the host asks for; with `--login`, the browser comes back with a POST because the consent form was answered with 307 or 308. A sign-in page whose `form-action` policy leaves out the host's callback is a warning | [claude-ai-mcp#962](https://github.com/anthropics/claude-ai-mcp/issues/962), [#1399](https://github.com/anthropics/claude-ai-mcp/issues/1399), [#250](https://github.com/anthropics/claude-ai-mcp/issues/250), [#815](https://github.com/anthropics/claude-ai-mcp/issues/815) |
 | `token` | The token endpoint rejects form-encoded requests, or the code exchange fails, for example over a missing or wrong client secret | [claude-ai-mcp#176](https://github.com/anthropics/claude-ai-mcp/issues/176), [#1134](https://github.com/anthropics/claude-ai-mcp/issues/1134), [#1000](https://github.com/anthropics/claude-ai-mcp/issues/1000) |
 | `refresh` | Tokens expire and no refresh token is issued; refresh demands a secret from a public client | [claude-code#65036](https://github.com/anthropics/claude-code/issues/65036), [claude-ai-mcp#1237](https://github.com/anthropics/claude-ai-mcp/issues/1237) |
 | `initialize` | The first authenticated request fails, for example because a firewall let sign-in through and blocks what follows, or because the server expects JWT access tokens and gets opaque ones (Salesforce) | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1420](https://github.com/anthropics/claude-ai-mcp/issues/1420), [#1093](https://github.com/anthropics/claude-ai-mcp/issues/1093) |
@@ -261,12 +261,27 @@ The host sent nothing more before the recording ended.
 It also writes a recording you can attach to a bug report. Tokens, codes, form
 fields, tool arguments and results are never recorded.
 
+When you approved and then nothing happened, it looks at how your server sent
+the browser back, and names these causes:
+
+| What it sees | Why the host gets nothing | Change |
+|---|---|---|
+| The consent page has a `Content-Security-Policy` whose `form-action` does not list the host's callback | Chrome, Edge and Safari apply `form-action` to the redirect after a form too, and drop it without a message. Firefox does not | Add the host, for example `form-action 'self' https://claude.ai` ([#815](https://github.com/anthropics/claude-ai-mcp/issues/815)) |
+| The consent form is answered with 307 or 308 | The browser repeats the POST at the callback, which expects a GET | Answer with 302 or 303 ([#250](https://github.com/anthropics/claude-ai-mcp/issues/250)) |
+| `iss` in the callback is not the `issuer` in your metadata, or is missing although the metadata promises it | The host stops before it asks for a token ([RFC 9207](https://www.rfc-editor.org/rfc/rfc9207)) | Send your own issuer, character for character ([#1154](https://github.com/anthropics/claude-ai-mcp/issues/1154)) |
+| Your server gives the host's callback to another provider, such as Google | The answer comes with that provider's `iss` | Let the provider return to your server, and send the browser on from there ([#1154](https://github.com/anthropics/claude-ai-mcp/issues/1154)) |
+| `state` is missing or changed | The host cannot match the answer to its request | Return it as it came |
+
+Requests of one sign-in share a number in the recording. If two connections run
+at the same time, each is judged by its own requests.
+
 - Use a stable hostname. claude.ai has trouble with `trycloudflare.com`
   addresses ([claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214)).
 - Anyone with the address can reach your server through the relay while it runs.
 - If your sign-in server is on another host, its requests do not pass through
-  the relay. If your own server hands sign-in to another provider, sign-in
-  through the relay may fail.
+  the relay. If your own server hands sign-in to another provider, the browser
+  returns to your server's own address, past the relay, and sign-in may fail
+  for that reason only. The result says so. Use `--login` there.
 
 ## Share a report
 

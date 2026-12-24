@@ -76,6 +76,29 @@ test('an unfinished sign-in stops, and is not blamed on the server', async () =>
   assert.match(report.findings.at(-1)!.summary, /not completed/);
 });
 
+test('the consent page keeps the browser from returning: a warning, with and without --login', async () => {
+  const { report } = await check(['signInPage', 'consentCsp'], undefined);
+  assert.equal(report.verdict, 'stopped');
+  assert.match(report.findings.at(-1)!.summary, /claude\.ai: "form-action 'self'"/);
+  const signedIn = await check(['signInPage', 'consentCsp'], person().login);
+  assert.equal(signedIn.report.verdict, 'pass', signedIn.text);
+  assert.equal(signedIn.report.findings.find((f) => f.step === 'authorize')!.status, 'warn');
+});
+
+test('a browser that comes back with a POST fails the sign-in', async () => {
+  const { login } = person();
+  login.open = async (url) => void (await fetch(`${url}&approve=1`, { method: 'POST', redirect: 'follow' }));
+  const { report, text } = await check(['signInPage', 'consentPost307'], login);
+  assert.equal(report.failedStep, 'authorize', text);
+  assert.match(report.findings.at(-1)!.summary, /POST/);
+});
+
+test('the iss of another provider in the callback fails for Claude', async () => {
+  const { report, text } = await check(['signInPage', 'issOtherProvider'], person().login);
+  assert.equal(report.failedStep, 'auth.server', text);
+  assert.ok(report.findings.at(-1)!.sources?.some((u) => u.endsWith('/1154')));
+});
+
 test('tokens issued during login are revoked at the end', async () => {
   const { log } = await check(['signInPage'], person().login);
   assert.ok(log.some((e) => e.path === '/revoke' && e.status === 200));

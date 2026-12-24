@@ -59,6 +59,9 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'server has no sign-in': { text: 'The server needs no sign-in, but Authentication is set to OAuth in ChatGPT. Choose "No authentication".', finds: [] },
   'sign-in documents missing': { text: 'The information about how to sign in is missing or broken.', finds: ['no-challenge', 'resource-metadata', 'server-metadata'] },
   'requests are on other paths': { text: 'Claude did visit, but other addresses on your site than the one you watched. Look at the log of the whole site.', finds: [] },
+  'consent page blocks the way back': { text: 'The page where you approve does not let your browser go back to Claude. Chrome, Edge and Safari then do nothing, without saying so. Trying it once in Firefox shows whether this is it.', finds: [] },
+  'redirect with 307 or 308': { text: 'Your server sends you back to Claude in a way that Claude does not accept. You may see "Method Not Allowed".', finds: [] },
+  'answer names another issuer': { text: 'When you come back from the sign-in, the answer carries the name of another service than Claude expects, so Claude stops.', finds: [] },
   'firewall blocks Claude first': { text: "A firewall, or your web host, stops Claude before your site sees it. Look at the firewall's own log.", finds: ['ua-blocked', 'bot-challenge', 'blocked', 'cloud-blocked'] },
 };
 
@@ -80,5 +83,6 @@ export const PLAIN_MESSAGES: Record<string, { means: string; host?: HostId }> = 
   'does-not-implement-oauth': { means: 'ChatGPT did not find out how to sign in. It also says this when a firewall blocked its question.', host: 'chatgpt' },
   'works-in-claude-code': { means: 'Claude Code connects from your own computer. Claude on the web connects from the internet, so a firewall can treat the two differently.' },
   'no-request': { means: 'Something stops Claude before it gets to the place that writes your log.' },
+  'approved-then-nothing': { means: 'Your approval probably worked. The way back from the sign-in page to Claude did not.' },
   'token-then-nothing': { means: 'Claude has usually sent its next request, but something in front of your site refused it.' },
 };

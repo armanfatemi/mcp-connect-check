@@ -132,6 +132,21 @@ export const SOURCES = {
     'A server refuses server/discover with HTTP 400, and Claude Code then gets a 400 for initialize too. Repeated on 2026-12-24: only the next request on the same connection fails, and only when the refused request had a body.',
     '2026-12-24',
   ),
+  issInCallback: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1154',
+    'The sign-in server passed Claude\'s callback to Google, so the answer came with Google\'s iss. A collaborator: Claude compares it with the metadata issuer and stops before the token request. The reporter confirmed it.',
+    '2026-12-24',
+  ),
+  callbackPosted: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/250',
+    'Next.js answered the consent form with 307, so the browser repeated the POST at Claude\'s callback: "Method Not Allowed". 302 fixed it.',
+    '2026-12-24',
+  ),
+  consentCsp: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/815',
+    'The consent page sent form-action \'self\', so the browser dropped the redirect to Claude without a message. Adding https://claude.ai fixed it.',
+    '2026-12-24',
+  ),
   asPathMetadata: S(
     'https://github.com/anthropics/claude-ai-mcp/issues/1301',
     'Authorization server issuer has a path; client stops after metadata fetch.',
@@ -230,6 +245,7 @@ export const DOCS = {
   rfc9728: 'https://www.rfc-editor.org/rfc/rfc9728',
   rfc8414: 'https://www.rfc-editor.org/rfc/rfc8414',
   rfc9207: 'https://www.rfc-editor.org/rfc/rfc9207',
+  formAction: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/form-action',
   rfc8252: 'https://www.rfc-editor.org/rfc/rfc8252#section-7.3',
   rfc6749Errors: 'https://www.rfc-editor.org/rfc/rfc6749#section-5.2',
   rfc7591: 'https://www.rfc-editor.org/rfc/rfc7591#section-3',

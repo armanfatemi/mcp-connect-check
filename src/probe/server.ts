@@ -59,6 +59,9 @@ export type Fault =
   | 'hostCheck403' // the same, as the TypeScript SDK answers it
   | 'issuerTrailingSlash' // authorization_servers has one slash more than the issuer (Python SDK, pydantic URLs)
   | 'signInPage' // /authorize shows a consent page; approving it (approve=1) returns the code
+  | 'consentCsp' // the consent page allows forms to end on its own origin only (claude-ai-mcp#815)
+  | 'consentPost307' // the consent form is a POST, answered with 307 (claude-ai-mcp#250)
+  | 'issOtherProvider' // the callback carries the iss of another provider (claude-ai-mcp#1154)
   | 'botChallenge' // LiteSpeed answers every request with a CAPTCHA page and HTTP 200 (claude-ai-mcp#1442)
   | 'botChallengeMetadata' // Cloudflare challenges the discovery documents only
   | 'blockAuthedMcp' // WAF lets sign-in through but returns 403 to MCP requests with a token (claude-ai-mcp#1420)
@@ -362,7 +365,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       }
 
       // --- Authorization endpoint (auto-consent) ---
-      if (auth && req.method === 'GET' && url.pathname === '/authorize') {
+      if (auth && (req.method === 'GET' || req.method === 'POST') && url.pathname === '/authorize') {
         const p = Object.fromEntries(url.searchParams);
         const isCimd = /^https:\/\//.test(p.client_id ?? '');
         const client = clients.get(p.client_id ?? '');
@@ -384,7 +387,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           return json(400, { error: 'invalid_request', error_description: `redirect_uri not allowed: ${p.redirect_uri}` });
         }
         if (faults.has('signInPage') && p.approve !== '1') {
-          res.writeHead(200, { 'content-type': 'text/html' });
+          res.writeHead(200, { 'content-type': 'text/html', ...(faults.has('consentCsp') ? { 'content-security-policy': "default-src 'none'; form-action 'self'" } : {}) });
           res.end('<html><body><h1>Sign in</h1><form><button name="approve" value="1">Allow</button></form></body></html>');
           return finish(200, undefined, 'consent page');
         }
@@ -400,10 +403,11 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           back.searchParams.set('code', code);
         }
         if (p.state) back.searchParams.set('state', p.state);
-        if (!faults.has('noIssParam')) back.searchParams.set('iss', issuer());
-        res.writeHead(302, { location: back.toString() });
+        if (!faults.has('noIssParam')) back.searchParams.set('iss', faults.has('issOtherProvider') ? 'https://accounts.google.com' : issuer());
+        const status = faults.has('consentPost307') ? 307 : 302;
+        res.writeHead(status, { location: back.toString() });
         res.end();
-        return finish(302, { location: back.toString().replace(/code=[^&]+/, 'code=<redacted>') }, 'auto-consent');
+        return finish(status, { location: back.toString().replace(/code=[^&]+/, 'code=<redacted>') }, 'auto-consent');
       }
 
       // --- Token endpoint ---

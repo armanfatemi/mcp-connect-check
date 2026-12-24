@@ -29,6 +29,7 @@ import {
 import { SECRET_ENV, clientAuth, explainRefusal, googleError, isJwt, isMicrosoft, providerName, safeForSecret, scrubber, type ManualClient, type Refusal } from './client.ts';
 import { CLOUD_FIX, cloudFinding, cloudReach, type CloudOptions } from './cloud.ts';
 import { isLoopback, listenForCallback, parsePasted, type LoginOptions } from '../login.ts';
+import { formActionBlocks, policiesOf } from '../consent.ts';
 import { DOCS, SOURCES, type SourceKey } from './sources.ts';
 
 /** need: nothing is broken, but the host cannot connect until a person enters a client ID. */
@@ -191,6 +192,8 @@ interface Ctx {
   /** The opening was already warned about, before sign-in. */
   openingWarned?: boolean;
   authorizeResult?: Finding;
+  /** What the sign-in page shows about the way back to the host. */
+  wayBack?: Pick<Finding, 'summary' | 'why' | 'fix' | 'sources' | 'docs'>;
   login?: LoginOptions;
   cloud?: CloudOptions;
   /** Tokens obtained through a person's sign-in, revoked when the run ends. */
@@ -1587,7 +1590,22 @@ const REDIRECT_ERROR = /redirect[_ ]?ur[il][^.]{0,80}(invalid|not (allowed|regis
 
 async function stepAuthorize(c: Ctx): Promise<Finding> {
   const f = c.authorizeResult ?? (await authorizeRequest(c));
-  return f.status === 'stop' && c.login ? signIn(c, c.login) : f;
+  const result = f.status === 'stop' && c.login ? await signIn(c, c.login) : f;
+  if (!c.wayBack || result.status === 'fail') return result;
+  return { ...result, ...c.wayBack, status: result.status === 'pass' ? 'warn' : result.status, summary: `${result.summary} ${c.wayBack.summary}` };
+}
+
+/** Would the browser get from this page back to the host? */
+function lookAtWayBack(c: Ctx, page: URL, r: HttpResult): void {
+  const directive = /<form\b/i.test(r.text) && formActionBlocks(policiesOf(r.headers.get('content-security-policy'), r.text), new URL(c.redirectUri!), page.origin);
+  if (!directive) return;
+  c.wayBack = {
+    summary: `The Content-Security-Policy of this page does not let a form end at ${new URL(c.redirectUri!).host}: "${directive}".`,
+    why: 'If this page has the Approve button, or a later page has the same policy, Chrome, Edge and Safari drop the redirect to the host without a message. Firefox follows it.',
+    fix: `Add the origin of ${c.redirectUri} to form-action on that page, or remove form-action there. To test the steps after sign-in, run again with --login.`,
+    sources: src('consentCsp'),
+    docs: [DOCS.formAction],
+  };
 }
 
 /** Continue past a sign-in page with a person at the browser. */
@@ -1641,6 +1659,19 @@ async function signIn(c: Ctx, login: LoginOptions): Promise<Finding> {
     }
     if (back.searchParams.get('error') === 'access_denied') {
       return { step, status: 'stop', summary: 'Sign-in was declined, so the steps after it were not tested.', evidence };
+    }
+    if (listener?.posted()) {
+      return {
+        step,
+        status: 'fail',
+        cause: 'authorize-error',
+        summary: 'After sign-in the browser came back with a POST. The callback of a host expects a GET.',
+        why: 'Your server answered the consent form with 307 or 308, which makes the browser repeat the POST at the callback. Claude answers that with "Method Not Allowed" and never asks for a token.',
+        fix: 'Redirect with 302 or 303. In Next.js: NextResponse.redirect(url, 302). In FastAPI and Starlette: RedirectResponse(url, status_code=302).',
+        hosts: ['claude'],
+        sources: src('callbackPosted'),
+        evidence,
+      };
     }
     const f = readCallback(c, back, state, evidence);
     return f.status === 'pass' ? { ...f, summary: 'Signed in; the authorization endpoint returned a code.' } : f;
@@ -1756,10 +1787,10 @@ function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Fin
       status: 'fail',
       cause: 'issuer-mismatch',
       summary: `Issuer mismatch in the authorization response: iss=${iss}, metadata issuer=${String(c.as!.issuer)}.`,
-      why: 'RFC 9207: clients that validate iss reject the response when it differs from the metadata issuer. Codex always rejects a mismatched iss.',
-      fix: 'Return the same issuer string in the iss parameter as in your metadata.',
-      hosts: ['codex', 'chatgpt'],
-      sources: src('issuerMismatchCodex'),
+      why: 'RFC 9207: clients that validate iss reject the response when it differs from the metadata issuer. Claude and Codex both reject a mismatched iss.',
+      fix: 'Return the same issuer string in the iss parameter as in your metadata. If the iss is that of another provider, do not pass it the host\'s callback: let it return to your server, and send the browser on with your own code and iss.',
+      hosts: ['claude', 'codex', 'chatgpt'],
+      sources: src('issInCallback', 'issuerMismatchCodex'),
       docs: [DOCS.codexMcp, DOCS.chatgptAuth],
       evidence,
     };
@@ -1820,6 +1851,7 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
     };
   }
   if (r.status === 200 && /html/i.test(r.contentType)) {
+    lookAtWayBack(c, a, r);
     return {
       step,
       status: 'stop',
