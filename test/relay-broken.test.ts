@@ -113,13 +113,11 @@ test('what a broken answer leaves on its connection does not spoil the next requ
   await raw(
     (s) => {
       s.write(`HTTP/1.1 200 OK\r\n${JSON_TYPE}Content-Length: 2\r\nConnection: keep-alive\r\n\r\n{}`);
-      setTimeout(() => s.destroyed || s.write('late'), 20);
+      setTimeout(() => s.destroyed || s.write('late'), 0);
     },
     async (relay) => {
-      for (let i = 0; i < 4; i++) {
-        assert.equal((await send(`${relay.base}/token`)).status, 200);
-        await new Promise((r) => setTimeout(r, 25));
-      }
+      // Many, because it depends on whether the bytes arrive before the next request leaves.
+      for (let i = 0; i < 150; i++) assert.equal((await send(`${relay.base}/token`)).status, 200, `request ${i}`);
     },
   );
 });
