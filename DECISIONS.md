@@ -163,3 +163,41 @@ step-by-step questions, so these were made without asking.
       most. The result is now part of the `reach` finding, not a second
       failure, so there is still one failing step per run. `/` is tried from
       here too, so a stuck MCP app is not called a blocked address.
+26. **False failures found on real servers (2026-12-23).** The check ran
+    read-only (`--no-register`) against 161 public servers: well-known vendors
+    and a random sample of the MCP registry. In the first 155, 35 failed. 16 of
+    those failures were wrong (two of these servers still fail, at a later
+    step) and 3 more gave a wrong reason. Each fix has a fixture.
+    - **`resource` that differs by a trailing slash or a shorter path is now a
+      warning for Claude too**, reversing part of decision 21. Claude documents
+      an exact match, but 12 vendor servers differed in just these ways. Claude's
+      own directory lists at least 4 of them at a URL longer than their
+      `resource`. For the trailing slash the evidence is weaker: the official
+      SDKs accept it, and the directory lists such servers with the slash. In
+      claude-ai-mcp#1407, Claude got as far as an authorization code with a
+      shorter-path server; its token step then failed, cause not confirmed. Whether claude.ai
+      treats custom connectors more strictly than directory ones is not known,
+      so the finding quotes the rule and says what was seen. Another origin or
+      a different path still fails.
+    - Sign-in then asks for the `resource` the metadata names, as the official
+      TypeScript SDK does. Claude is the exception: it documents sending its
+      canonical form of the connector URL, without a trailing slash. Before,
+      every host sent the URL as typed.
+    - **No resource metadata is a warning when the MCP origin has authorization
+      server metadata.** Claude's docs and both official SDKs fall back to it.
+      A `resource_metadata` pointer that is broken still fails.
+    - **Sign-in may start at `tools/list`.** Some servers leave `initialize`
+      open. A 401 there now leads into the sign-in steps, as Claude documents
+      that a 401 starts sign-in.
+    - A JSON error that is not JSON-RPC (hosting platforms, gateways) was
+      reported as "JSON-RPC error: undefined". It is now read as the HTTP
+      status it came with.
+    - A web page answering with 200 was blamed on proxy buffering. It is now
+      named, and a 404 says to check the path first.
+    - For Claude, a URL ending in `/sse` whose GET asks for sign-in is a
+      legacy SSE server and stops there, like one without sign-in.
+    - Any failure of `resources/templates/list` is a warning, not only -32601,
+      for the reason in decision 21.
+    - Servers with no way to register (8 of the vendors) still fail, because a
+      custom connector cannot connect without a client ID typed in by hand. The
+      text now says that this may be intended.

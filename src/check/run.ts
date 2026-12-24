@@ -130,6 +130,8 @@ interface Ctx {
   url: URL;
   /** The URL as the user typed it (no normalisation), used for resource matching. */
   entered: string;
+  /** The RFC 8707 resource to ask tokens for. */
+  resource: string;
   host: HostProfile;
   timeoutMs: number;
   allowLocal: boolean;
@@ -563,7 +565,8 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
-  if (r.status === 200) {
+  const webPage = r.status === 200 && !r.bodyTimedOut && r.contentType.includes('text/html');
+  if (r.status === 200 && !webPage) {
     const msg = rpc;
     if (msg?.result) {
       c.authRequired = false;
@@ -587,7 +590,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
-  if (r.status === 404 || r.status === 405 || r.status === 400) {
+  if (webPage || r.status === 404 || r.status === 405 || r.status === 400) {
     const g = await request(c.url.toString(), {
       headers: { accept: 'text/event-stream' },
       userAgent: c.host.mcpUserAgent,
@@ -595,6 +598,17 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       peekMs: 1500,
     });
     evidence.push(`GET (Accept: text/event-stream): ${describe(g)}`);
+    if (g.status === 401 && c.host.legacySse === 'by-url-suffix' && c.url.pathname.endsWith('/sse')) {
+      return {
+        step,
+        status: 'stop',
+        summary: 'Legacy HTTP+SSE server (2024-11-05 transport) that asks for sign-in. This host picks that transport because the URL ends in /sse, but it is deprecated; later checks are not implemented for it.',
+        fix: 'Move to Streamable HTTP when you can.',
+        hosts: [c.host.id],
+        docs: [DOCS.claudeAddUnlisted],
+        evidence,
+      };
+    }
     if (g.contentType.includes('text/event-stream') && parseSse(g.text).some((e) => e.event === 'endpoint')) {
       const bySuffix = c.host.legacySse === 'by-url-suffix';
       const suffix = c.url.pathname.endsWith('/sse');
@@ -641,13 +655,26 @@ async function stepTransport(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
+  if (webPage) {
+    return {
+      step,
+      status: 'fail',
+      cause: 'not-mcp',
+      summary: `${c.url.toString()} answers POST with a web page, not with MCP.`,
+      why: 'The request reached a website or a catch-all route instead of the MCP server.',
+      fix: 'Check the path of the URL, and that your proxy or router sends it to the MCP server.',
+      hosts: ALL_HOSTS,
+      docs: [DOCS.specTransport],
+      evidence,
+    };
+  }
   return {
     step,
     status: 'fail',
     cause: 'not-mcp',
     summary: `POST initialize got ${r.ok ? `HTTP ${r.status}` : r.error?.message}; expected 200 (MCP response) or 401 (sign-in).`,
     why: 'Hosts start with a POST to the URL you give them. A sign-in must start with 401; any other status ends the connection.',
-    fix: r.status === 200 ? '' : 'Make the MCP endpoint accept POST with Accept: application/json, text/event-stream, and answer 401 with WWW-Authenticate when a token is needed.',
+    fix: (r.status === 404 ? `Check the path first: nothing answers at ${c.url.pathname}. ` : '') + 'Make the MCP endpoint accept POST with Accept: application/json, text/event-stream, and answer 401 with WWW-Authenticate when a token is needed.',
     hosts: ALL_HOSTS,
     docs: [DOCS.specTransport, DOCS.claudeAuth],
     evidence,
@@ -726,6 +753,26 @@ async function stepResource(c: Ctx): Promise<Finding> {
     }
   }
   if (!c.prm) {
+    // Servers from the 2025-03-26 revision are their own authorization server. Hosts still look there.
+    const origin = c.url.origin;
+    for (const u of asMetadataUrls(origin)) {
+      const { r, j, blocked } = await getJson(c, u, step);
+      evidence.push(`GET ${u}: ${describe(r)}`);
+      if (blocked) return blocked;
+      if (!j) continue;
+      c.prm = { authorization_servers: [j.issuer === `${origin}/` ? j.issuer : origin] };
+      return {
+        step,
+        status: 'warn',
+        cause: 'resource-metadata',
+        summary: `No protected resource metadata (RFC 9728), but ${origin} has authorization server metadata, which hosts fall back to.`,
+        why: "Claude's docs and the official MCP SDKs treat the MCP server's origin as the authorization server when there is no resource metadata, as the 2025-03-26 spec did. Newer specs require the resource metadata, and a stricter client may stop here.",
+        fix: `Serve JSON at /.well-known/oauth-protected-resource${c.url.pathname === '/' ? '' : c.url.pathname} with "resource": "${c.entered}" and "authorization_servers": [${JSON.stringify(j.issuer ?? origin)}], and point to it from WWW-Authenticate.`,
+        hosts: ALL_HOSTS,
+        docs: [DOCS.claudeTroubleshooting, DOCS.rfc9728],
+        evidence,
+      };
+    }
     return {
       step,
       status: 'fail',
@@ -765,22 +812,25 @@ async function stepResource(c: Ctx): Promise<Finding> {
     } catch {
       /* not a URL */
     }
-    // Claude documents an exact match. SDK-based clients accept a same-origin prefix and ignore a trailing slash.
-    const strict = c.host.id === 'claude';
-    const lenient = (slash || prefix) && !strict;
+    // Claude documents an exact match, but its own directory lists servers with a shorter path, and the
+    // official SDKs accept both differences.
+    const claude = c.host.id === 'claude';
+    const lenient = slash || prefix;
+    if (lenient && !claude) c.resource = resource; // as the official SDK does
     return {
       step,
       status: lenient ? 'warn' : 'fail',
       cause: 'resource-mismatch',
       summary: `"resource" is ${JSON.stringify(resource)}, but the URL is ${JSON.stringify(entered)}${slash ? ' (they differ only by a trailing slash)' : prefix ? ' (same origin, shorter path)' : ''}.`,
-      why: strict
-        ? 'Claude requires "resource" to equal the URL exactly as the user enters it, including the path (RFC 9728 section 3.3 says the same).'
+      why: claude
+        ? `Claude's docs say "resource" must equal the URL exactly as the user enters it, including the path (RFC 9728 section 3.3 says the same). ${lenient ? `${slash ? 'The official MCP SDKs accept a trailing slash; whether Claude does is not confirmed.' : "In practice, connectors in Claude's own directory have this same difference, so it is probably not what stops a connection."} Identity providers that check the resource parameter (Entra AADSTS9010010) can still reject it.` : 'This one names a different server.'}`
         : lenient
           ? `Clients built on the official MCP SDK accept this, but RFC 9728 section 3.3 asks for an exact match, and identity providers that check the resource parameter (Entra AADSTS9010010) can reject it.`
           : 'RFC 9728 section 3.3: "resource" MUST identify this server. Clients reject metadata for a different resource.',
       fix: `Set "resource" to exactly ${JSON.stringify(entered)}, or tell users to enter ${JSON.stringify(resource)}.`,
-      hosts: strict ? ['claude'] : ALL_HOSTS,
-      sources: src('resourceTrailingSlash'),
+      hosts: claude ? ['claude'] : ALL_HOSTS,
+      sources: slash ? src('resourceTrailingSlash') : lenient ? src('resourceOriginOnly', 'resourceTrailingSlash') : undefined,
+      inferred: claude && lenient,
       docs: [DOCS.claudeAuth, DOCS.rfc9728],
       evidence,
     };
@@ -860,13 +910,14 @@ async function stepServer(c: Ctx): Promise<Finding> {
     };
   }
   const got = String(c.as.issuer ?? '');
+  const named = c.prmUrl ? 'authorization_servers says' : 'The MCP server is at';
   let slashWarn: Finding | undefined;
   if (got !== issuer && (got === `${issuer}/` || issuer === `${got}/`)) {
     slashWarn = {
       step,
       status: 'warn',
       cause: 'issuer-mismatch',
-      summary: `authorization_servers says ${JSON.stringify(issuer)}, the metadata's issuer is ${JSON.stringify(got)}. They differ only by a trailing slash.`,
+      summary: `${named} ${JSON.stringify(issuer)}, the metadata's issuer is ${JSON.stringify(got)}. They differ only by a trailing slash.`,
       why: 'The official MCP SDKs accept this difference, but RFC 8414 asks for identical strings, and a stricter client may refuse. Python servers often add the slash without meaning to.',
       fix: `Make them identical if you can: put ${JSON.stringify(got)} in authorization_servers.`,
       hosts: ALL_HOSTS,
@@ -878,7 +929,7 @@ async function stepServer(c: Ctx): Promise<Finding> {
       step,
       status: 'fail',
       cause: 'issuer-mismatch',
-      summary: `Issuer mismatch: authorization_servers says ${JSON.stringify(issuer)}, the metadata's issuer is ${JSON.stringify(got)}.`,
+      summary: `Issuer mismatch: ${named} ${JSON.stringify(issuer)}, the metadata's issuer is ${JSON.stringify(got)}.`,
       why: 'RFC 8414 section 3.3 requires the issuer in the metadata to be identical to the issuer used to find it. Codex and other strict clients reject the server with "Authorization server issuer mismatch"; ChatGPT needs them identical for its stable redirect URI.',
       fix: `Make them identical, character for character (scheme, host, path, trailing slash). Usually: put ${JSON.stringify(got)} in authorization_servers.`,
       hosts: ['codex', 'chatgpt', 'vscode', 'claude', 'cursor', 'claude-code'],
@@ -952,12 +1003,12 @@ async function stepRegister(c: Ctx): Promise<Finding> {
     cause: 'no-registration',
     summary: cimd
       ? 'CIMD is advertised but token_endpoint_auth_methods_supported lacks "none", and there is no registration_endpoint.'
-      : 'The authorization server offers no way for the host to register itself: no registration_endpoint and no client ID metadata document support.',
+      : `The authorization server offers no way for ${c.host.short} to register itself: no registration_endpoint and no client ID metadata document support. Connecting works only with a client ID typed in by hand.`,
     why:
       c.host.id === 'claude'
-        ? 'Claude needs DCR, CIMD (with "none" listed), or a client ID the user types in by hand. Without them it shows "Couldn\'t register with <server>\'s sign-in service … or add an OAuth Client ID in the connector settings".'
+        ? 'Claude needs DCR, CIMD (with "none" listed), or a client ID the user types in by hand. (A connector in Claude\'s directory can also use a client Anthropic holds, which this check cannot see.) Without them it shows "Couldn\'t register with <server>\'s sign-in service … or add an OAuth Client ID in the connector settings".'
         : `${c.host.short} needs dynamic registration, a client ID metadata document, or a client ID the user configures by hand.`,
-    fix: 'Add a registration_endpoint (RFC 7591), or set "client_id_metadata_document_supported": true with "none" in token_endpoint_auth_methods_supported. Otherwise document a pre-registered client ID and its redirect URI for users.',
+    fix: 'Add a registration_endpoint (RFC 7591), or set "client_id_metadata_document_supported": true with "none" in token_endpoint_auth_methods_supported. If you mean users to bring a client ID, this is expected: tell them how to get one and which redirect URI to allow.',
     hosts: ALL_HOSTS,
     sources: src('cannotRegister', 'pathSpecificPrm'),
     docs: [DOCS.claudeAuth, DOCS.claudeTroubleshooting],
@@ -1183,7 +1234,7 @@ function authorizeUrl(c: Ctx): { url: URL; state: string; shown: string } {
   a.searchParams.set('code_challenge', challenge);
   a.searchParams.set('code_challenge_method', 'S256');
   a.searchParams.set('state', state);
-  a.searchParams.set('resource', c.entered);
+  a.searchParams.set('resource', c.resource);
   if (scope) a.searchParams.set('scope', scope);
   const shown = a.toString().replace(/code_challenge=[^&]+/, 'code_challenge=…').replace(/state=[^&]+/, 'state=…');
   return { url: a, state, shown };
@@ -1329,7 +1380,7 @@ async function stepToken(c: Ctx): Promise<Finding> {
     redirect_uri: c.redirectUri!,
     client_id: c.clientId!,
     code_verifier: c.verifier!,
-    resource: c.entered,
+    resource: c.resource,
   });
   const evidence = [`POST ${String(c.as!.token_endpoint)} grant_type=authorization_code: HTTP ${r.status} in ${r.ms} ms`];
   if (r.status === 415) {
@@ -1406,7 +1457,7 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
     grant_type: 'refresh_token',
     refresh_token: t.refresh_token,
     client_id: c.clientId!,
-    resource: c.entered,
+    resource: c.resource,
   });
   const evidence = [`POST ${String(c.as!.token_endpoint)} grant_type=refresh_token: HTTP ${r.status} ${String(j?.error ?? '')}`];
   if (r.status !== 200 || typeof j?.access_token !== 'string') {
@@ -1503,6 +1554,13 @@ async function stepToolsList(c: Ctx): Promise<Finding> {
     rpcId: id,
   });
   evidence.push(`POST tools/list: ${describe(r)}`);
+  if (r.status === 401 && c.authRequired === false) {
+    // Sign-in starts at the first 401, wherever it comes. runCheck goes back to the sign-in steps.
+    c.authRequired = true;
+    c.wwwAuth = parseWwwAuthenticate(r.headers.get('www-authenticate'));
+    c.initResult = c.sessionId = c.negotiatedVersion = undefined;
+    return { step, status: 'skip', summary: 'Asks for sign-in (401).', evidence };
+  }
   if (!r.ok) {
     return {
       step,
@@ -1565,12 +1623,13 @@ async function stepCapabilities(c: Ctx): Promise<Finding> {
     });
     const msg = rpcFromResponse(r, id);
     evidence.push(`POST ${method}: ${msg?.error ? `error ${msg.error.code} ${msg.error.message}` : describe(r)}`);
-    if (method === 'resources/templates/list' && msg?.error?.code === -32601) {
+    const answer = msg?.error ? `returns ${msg.error.code} ${msg.error.message}` : `fails (${describe(r)})`;
+    if (method === 'resources/templates/list' && !msg?.result) {
       templatesWarn = {
         step,
         status: 'warn',
         cause: 'capability',
-        summary: 'The server advertises "resources" but resources/templates/list returns -32601 Method not found.',
+        summary: `The server advertises "resources" but resources/templates/list ${answer}.`,
         why: 'Resource templates belong to the resources capability. Clients and gateways that enumerate everything advertised can treat this as a server error; no host is known to fail on it.',
         fix: 'Implement resources/templates/list and return {"resourceTemplates": []}.',
         hosts: ALL_HOSTS,
@@ -1585,7 +1644,7 @@ async function stepCapabilities(c: Ctx): Promise<Finding> {
         step,
         status: 'fail',
         cause: 'capability',
-        summary: `The server advertises "${cap}" but ${method} ${msg?.error ? `returns ${msg.error.code} ${msg.error.message}` : `fails (${describe(r)})`}.`,
+        summary: `The server advertises "${cap}" but ${method} ${answer}.`,
         why: 'Clients trust the capabilities in initialize. Gateways and strict clients call every advertised list method and mark the whole server as failed when one errors, so even the tools become unusable.',
         fix: `Either stop advertising "${cap}", or implement ${method} and return an empty list when there is nothing to list.`,
         hosts: ALL_HOSTS,
@@ -1611,6 +1670,8 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
   const c: Ctx = {
     url,
     entered,
+    // Claude documents sending the canonical URL (no trailing slash), whatever the metadata says.
+    resource: host.id === 'claude' ? url.toString().replace(/#.*$/, '').replace(/\/$/, '') : entered,
     host,
     timeoutMs: opts.timeoutMs ?? 10_000,
     allowLocal: opts.allowLocal ?? false,
@@ -1642,7 +1703,8 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
   ];
   let verdict: Report['verdict'] = 'pass';
   let failedStep: StepId | undefined;
-  for (const [id, fn] of steps) {
+  for (let i = 0; i < steps.length; i++) {
+    const [id, fn] = steps[i];
     if (authSteps.has(id) && c.authRequired === false) {
       findings.push({ step: id, status: 'skip', summary: 'No sign-in required.' });
       continue;
@@ -1661,6 +1723,13 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
       f = await fn(c);
     } catch (e) {
       f = { step: id, status: 'fail', summary: `Internal error in this check: ${(e as Error).message}` };
+    }
+    if (id === 'tools.list' && c.authRequired && !c.accessToken) {
+      const at = findings.findIndex((x) => x.step === 'transport');
+      findings.splice(at + 1);
+      findings[at] = { ...findings[at], summary: 'Streamable HTTP endpoint; initialize is open, and it asks for sign-in at tools/list (401).', docs: [DOCS.claudeLazyAuth], evidence: [...(findings[at].evidence ?? []), ...(f.evidence ?? [])] };
+      i = steps.findIndex(([s]) => s === 'auth.challenge') - 1;
+      continue;
     }
     findings.push(f);
     if (f.status === 'fail') {

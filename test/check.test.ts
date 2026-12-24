@@ -14,10 +14,15 @@ for (const fx of FIXTURES) {
       const report = await runCheck(url, { host: fx.host, allowLocal: true, timeoutMs: 1500 });
       const text = formatText(report);
       if (fx.maxMs) assert.ok(Date.now() - t0 < fx.maxMs, `took ${Date.now() - t0} ms:\n${text}`);
-      if (fx.expectFail === null) {
+      if (fx.expectStop) {
+        assert.equal(report.verdict, 'stopped', text);
+        assert.equal(report.findings.at(-1)!.step, fx.expectStop, text);
+        if (fx.expectText) assert.match(report.findings.at(-1)!.summary, fx.expectText, text);
+      } else if (fx.expectFail === null) {
         assert.equal(report.verdict, 'pass', text);
-        const warns = report.findings.filter((f) => f.status === 'warn').map((f) => f.step);
-        assert.deepEqual(warns, fx.expectWarn ? [fx.expectWarn] : [], 'warnings:\n' + text);
+        const warns = report.findings.filter((f) => f.status === 'warn');
+        assert.deepEqual(warns.map((f) => f.step), fx.expectWarn ?? [], 'warnings:\n' + text);
+        if (fx.expectText) assert.match(warns.at(-1)!.summary, fx.expectText, text);
       } else {
         assert.equal(report.verdict, 'fail', text);
         assert.equal(report.failedStep, fx.expectFail, text);
@@ -30,6 +35,36 @@ for (const fx of FIXTURES) {
     }
   });
 }
+
+test('a server that asks for sign-in at tools/list goes through sign-in and shows each step once', async () => {
+  const probe = await startProbe({ faults: ['signInAtToolsList'] });
+  try {
+    const report = await runCheck(probe.url, { host: 'claude', allowLocal: true, timeoutMs: 1500 });
+    const text = formatText(report);
+    const steps = report.findings.map((f) => f.step);
+    assert.equal(new Set(steps).size, steps.length, text);
+    assert.equal(report.findings.find((f) => f.step === 'token')?.status, 'pass', text);
+    assert.match(report.findings.find((f) => f.step === 'transport')!.summary, /sign-in at tools\/list/);
+  } finally {
+    await probe.close();
+  }
+});
+
+test('sign-in asks for the resource each host documents or implements', async () => {
+  for (const [host, faults, path] of [
+    ['cursor', ['resourceOriginOnly'], ''], // what the metadata names
+    ['claude', ['resourceOriginOnly'], '/mcp'], // always the connector URL
+    ['claude', ['resourceMismatch'], '/mcp'],
+  ] as const) {
+    const probe = await startProbe({ faults: [...faults] });
+    try {
+      await runCheck(probe.url, { host, allowLocal: true, timeoutMs: 1500 });
+      assert.equal(probe.log.find((e) => e.path === '/authorize')!.query.resource, probe.base + path, `${host} ${faults}`);
+    } finally {
+      await probe.close();
+    }
+  }
+});
 
 test('the definition of done names eight required fixtures, all present', () => {
   assert.ok(FIXTURES.filter((f) => f.required).length >= 8);
