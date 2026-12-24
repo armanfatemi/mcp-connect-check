@@ -68,6 +68,16 @@ as: Claude custom connector (claude.ai, Desktop, mobile, Cowork)
 Result: no problems found for Claude custom connector (claude.ai, Desktop, mobile, Cowork).
 ```
 
+## In your browser
+
+`npx mcp-connect-check web` serves the check as a page at
+`http://127.0.0.1:8788/`.
+
+The page never registers a client and never signs in. A server without sign-in
+is checked to the end. For one with sign-in, the page shows the command that
+tests the rest. It connects to public addresses only, unless you start it with
+`--allow-local`.
+
 ## Pick the host
 
 ```sh
@@ -82,23 +92,29 @@ npx mcp-connect-check <url> --host all           # every host, one line each
 
 Each host differs in user agent, redirect URI, how it registers itself, and
 what it tolerates. The values are in [`src/hosts.ts`](../src/hosts.ts), with
-the ones the host does not document marked as inferred and linked to the
-issue they came from.
+their sources and the date they were last checked. Values that the host does
+not document are marked as inferred.
+
+ChatGPT and Codex use a different callback address for each server, unless
+your sign-in server supports
+[issuer identification](https://www.rfc-editor.org/rfc/rfc9207). The check
+picks the right one. For ChatGPT it has to make up the ID in the address,
+which only ChatGPT knows.
 
 ## What it checks, in order
 
 | Step | Fails when | Issue it came from |
 |---|---|---|
-| `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token). A same-host 307/308 is a warning | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121) |
+| `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token); for Claude, the URL uses a port other than 443. A same-host 307/308 is a warning, and so is a `trycloudflare.com` address for Claude | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121), [#1319](https://github.com/anthropics/claude-ai-mcp/issues/1319), [#1231](https://github.com/anthropics/claude-ai-mcp/issues/1231) |
 | `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`). If your own computer gets no answer, `reach` uses the same test to say whether the server is down or only blocked for you | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
 | `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one, or answers with a CAPTCHA or bot-check page | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244), [#1442](https://github.com/anthropics/claude-ai-mcp/issues/1442) |
 | `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401, or answers with a web page | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
 | `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` names a different server (a trailing slash or a shorter path is a warning). Missing metadata is only a warning when the MCP origin has authorization server metadata | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
-| `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT) | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301) |
+| `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT); for Claude, a sign-in endpoint it calls is not on port 443; for Codex, the sign-in page is on another origin than the issuer and the token endpoint, without issuer identification. For Claude, naming no scopes is a warning | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [codex#52997](https://github.com/openai/codex/issues/52997), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301), [#1155](https://github.com/anthropics/claude-ai-mcp/issues/1155) |
 | `register` | No dynamic registration and no usable client ID metadata document; the registration endpoint errors | [claude-ai-mcp#705](https://github.com/anthropics/claude-ai-mcp/issues/705) |
 | `redirect` | The host's redirect URI is not allowed (claude.ai callback; `localhost` vs `127.0.0.1`), including IdP error pages | [claude-code#91846](https://github.com/anthropics/claude-code/issues/91846) |
-| `authorize` | The authorization endpoint errors or 404s | [claude-ai-mcp#962](https://github.com/anthropics/claude-ai-mcp/issues/962) |
+| `authorize` | The authorization endpoint errors or 404s, or refuses the scopes the host asks for | [claude-ai-mcp#962](https://github.com/anthropics/claude-ai-mcp/issues/962), [#1399](https://github.com/anthropics/claude-ai-mcp/issues/1399) |
 | `token` | The token endpoint rejects form-encoded requests, or the code exchange fails | [claude-ai-mcp#176](https://github.com/anthropics/claude-ai-mcp/issues/176) |
 | `refresh` | Tokens expire and no refresh token is issued; refresh demands a secret from a public client | [claude-code#65036](https://github.com/anthropics/claude-code/issues/65036), [claude-ai-mcp#1237](https://github.com/anthropics/claude-ai-mcp/issues/1237) |
 | `initialize` | The first authenticated request fails, for example because a firewall let sign-in through and blocks what follows | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1420](https://github.com/anthropics/claude-ai-mcp/issues/1420) |

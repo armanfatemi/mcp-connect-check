@@ -63,7 +63,7 @@ export const ERRORS: KnownError[] = [
       },
       {
         short: 'a port other than 443',
-        text: 'The address has a port in it, such as :8443. Claude connects only on port 443. The check does not test for this, so look at your address.',
+        text: 'The address has a port in it, such as :8443. Claude connects only on port 443.',
         confirmed: ['claude-ai-mcp#470', 'claude-ai-mcp#541', 'claude-ai-mcp#605', 'claude-ai-mcp#1197'],
       },
       {
@@ -121,7 +121,7 @@ export const ERRORS: KnownError[] = [
       },
       {
         short: 'a port other than 443',
-        text: 'The MCP server or the sign-in server is on a port other than 443. Your browser reaches it, Claude does not. The check does not test for this, so look at your addresses.',
+        text: 'The MCP server or the sign-in server is on a port other than 443. Your browser reaches it, Claude does not.',
         confirmed: ['claude-ai-mcp#719', 'claude-ai-mcp#1028'],
       },
       {
@@ -555,7 +555,7 @@ export const ERRORS: KnownError[] = [
     causes: [
       {
         short: 'a port other than 443',
-        text: 'The address has a port in it, such as :8443. Claude connects only on port 443. The check does not test for this, so look at your address.',
+        text: 'The address has a port in it, such as :8443. Claude connects only on port 443.',
         confirmed: ['claude-ai-mcp#470', 'claude-ai-mcp#541', 'claude-ai-mcp#605', 'claude-ai-mcp#1197'],
       },
       {

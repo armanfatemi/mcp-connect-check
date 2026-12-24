@@ -91,6 +91,16 @@ For anything else you get general advice.
   would. To avoid that, run the plain check with `--no-register`.
 - **It never calls your tools.** It only lists them.
 
+## In your browser
+
+```sh
+npx mcp-connect-check web
+```
+
+Open the address it prints. Paste your server's address, choose the app and
+press Check. You get the first problem, how to fix it, and a report to copy.
+The page never registers a client and never signs in.
+
 ## Other commands
 
 | To do this | Run `npx mcp-connect-check` with |
@@ -115,8 +125,6 @@ For anything else you get general advice.
   the firewall log, or ask your web host.
 - **Outages and faults on the host's side.** If everything passes, look at the
   host's status page, and use `relay` to get proof of which side stopped.
-- **A port other than 443.** Claude connects only on port 443, and the check
-  does not warn about another port yet.
 - **Servers that run on your own computer** and are started by the host (stdio).
 
 ## How this differs from other tools
