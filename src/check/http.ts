@@ -37,6 +37,12 @@ export interface ReqOptions {
   maxBody?: number;
   /** Send this over the agent's connections, for requests that must share one. */
   agent?: Agent;
+  /** Give up after this long if not even a connection was made, however long `timeoutMs` is. */
+  connectMs?: number;
+  /** Called with each piece of the body as it arrives, for a stream that stays open. */
+  onText?: (text: string) => void;
+  /** Ends the request, and the body with it. */
+  signal?: AbortSignal;
 }
 
 export type Agent = http.Agent;
@@ -80,6 +86,8 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
   if (refused) return failed(refused);
   const ip = literalIp(url);
   if (ip) await guard?.admit?.(ip, [ip]); // for a name, the lookup does this
+  const stop = new AbortController();
+  const connecting = o.connectMs ? setTimeout(() => stop.abort(), o.connectMs) : undefined;
   return new Promise((resolve) => {
     let answered = false;
     const req = (new URL(url).protocol === 'https:' ? https : http).request(
@@ -88,7 +96,7 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
         method: o.method ?? 'GET',
         headers: { 'user-agent': o.userAgent ?? NEUTRAL_UA, ...(o.headers ?? {}) },
         agent: o.agent ?? false,
-        signal: AbortSignal.timeout(o.timeoutMs),
+        signal: AbortSignal.any([AbortSignal.timeout(o.timeoutMs), stop.signal, ...(o.signal ? [o.signal] : [])]),
         lookup: guard && guardedLookup(url, guard),
       },
       (res) => {
@@ -115,6 +123,7 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
         body.setEncoding('utf8');
         body.on('data', (d: string) => {
           text += d;
+          o.onText?.(d);
           if (text.length > (o.maxBody ?? MAX_BODY)) return done();
           if (!sse) return;
           unread += d;
@@ -127,6 +136,8 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
         body.on('close', () => done(true));
       },
     );
+    req.on('socket', (s) => s.once(new URL(url).protocol === 'https:' ? 'secureConnect' : 'connect', () => clearTimeout(connecting)));
+    req.on('close', () => clearTimeout(connecting));
     req.on('error', (e) => answered || resolve(failed(errCode(e))));
     req.on('close', () => answered || resolve(failed({ code: 'ECONNRESET', message: 'the connection closed without an answer' })));
     req.end(o.body);
@@ -134,7 +145,7 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
 }
 
 export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
-  if (guard || o.agent) return plainRequest(url, o);
+  if (guard || o.agent || o.connectMs || o.onText) return plainRequest(url, o);
   const t0 = Date.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), o.timeoutMs);
@@ -181,6 +192,16 @@ export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * No answer, or a gateway saying that the server behind it gave none. The same
+ * request may work a moment later, so this alone proves nothing. A refused
+ * name or certificate is not one of these.
+ */
+export function oneOff(r: HttpResult): boolean {
+  if (r.ok) return !!r.bodyTimedOut || ([502, 503, 504].includes(r.status) && !looksBlocked(r) && !botChallenge(r));
+  return /^(TIMEOUT|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EAI_AGAIN|UND_ERR_SOCKET|UND_ERR_CONNECT_TIMEOUT)$/.test(r.error?.code ?? '');
 }
 
 export interface SseEvent {

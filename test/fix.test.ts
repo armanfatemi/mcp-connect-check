@@ -11,8 +11,8 @@ import { agentPrompt, fixLoop } from '../src/fix/loop.ts';
 import type { HostId } from '../src/hosts.ts';
 import { FIXTURES } from './fixtures.ts';
 
-async function reportFor(faults: Fault[], host: HostId = 'claude', auth = true): Promise<Report> {
-  const probe = await startProbe({ faults, auth });
+async function reportFor(faults: Fault[], host: HostId = 'claude', auth = true, mcpPath?: string): Promise<Report> {
+  const probe = await startProbe({ faults, auth, mcpPath });
   try {
     return await runCheck(probe.url, { host, allowLocal: true, timeoutMs: 1000 });
   } finally {
@@ -33,7 +33,7 @@ test('a host check is named as such, not as a firewall', async () => {
 test('every failing fixture has a cause, and a recipe for it', async () => {
   await Promise.all(
     FIXTURES.filter((f) => f.expectFail).map(async (fx) => {
-      const r = await reportFor(fx.faults, fx.host, fx.auth ?? true);
+      const r = await reportFor(fx.faults, fx.host, fx.auth ?? true, fx.mcpPath);
       const f = r.findings.at(-1)!;
       assert.ok(f.cause, `${fx.name}: no cause`);
       assert.ok(recipesFor({ finding: f, report: r, stack: { projects: [] } }).length > 0, fx.name);

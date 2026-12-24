@@ -97,7 +97,7 @@ async function unreachable(google: Outcome[], others: Outcome[], o: { rootAnswer
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   try {
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
-    const report = await runCheck(url, { host: o.host, allowLocal: true, timeoutMs: 300, cloud: { apiBase: g.base, pollMs: 5, timeoutMs: 1000 } });
+    const report = await runCheck(url, { host: o.host, allowLocal: true, timeoutMs: 300, wakeMs: 300, cloud: { apiBase: g.base, pollMs: 5, timeoutMs: 1000 } });
     assert.equal(report.failedStep, 'reach');
     assert.equal(report.findings.length, 1);
     assert.equal(likelySide(report).side, 'network');

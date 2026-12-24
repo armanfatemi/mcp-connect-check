@@ -544,6 +544,7 @@ const cloudMessage = (v: Vars): Recipe => ({
 
 export function recipesFor(i: RecipeInput): Recipe[] {
   const host = HOSTS[i.report.host];
+  if (i.finding.endpoint) return [{ title: 'Use the address of the MCP server', steps: [i.finding.fix!], docs: i.finding.docs ?? [] }];
   const u = new URL(i.report.url);
   const v: Vars = {
     host: u.hostname,
@@ -576,6 +577,7 @@ export function recipesFor(i: RecipeInput): Recipe[] {
         .filter((p) => p.kind === 'ts-v1' || p.kind === 'python-v1')
         .map((p) => ({ title: `${PROJECT_NAME[p.kind]}: leave server/discover to the SDK`, steps: ['This SDK version does not speak 2026-07-28. Remove your own answer to server/discover. The SDK then refuses it, and hosts go on with initialize.'], docs: [DOC.ts2Legacy] })),
     'legacy-sse': () => project(STREAMABLE, 'serve Streamable HTTP'),
+    'sse-endpoint': () => project(STREAMABLE, 'serve Streamable HTTP'),
     'reply-unreadable': () => viaNginx,
     'tools-hang': () => [...viaNginx, ...project(STATELESS, 'answer without sessions')],
     'tools-error': () => project(STATELESS, 'answer without sessions'),

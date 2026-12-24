@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -7,43 +7,46 @@ import { runCheck } from '../src/check/run.ts';
 import { formatText } from '../src/report.ts';
 import { FIXTURES } from './fixtures.ts';
 
-for (const fx of FIXTURES) {
-  test(`${fx.expectFail ? `fails at ${fx.expectFail}` : fx.expectNeed ? 'needs a client ID' : 'clean'}: ${fx.name} [--host ${fx.host}]`, async () => {
-    const probe = await startProbe({ faults: fx.faults, auth: fx.auth ?? true, mcpPath: fx.mcpPath });
-    try {
-      const t0 = Date.now();
-      const url = fx.enterBareOrigin ? probe.base : probe.url;
-      const report = await runCheck(url, { host: fx.host, allowLocal: true, timeoutMs: 1500 });
-      const text = formatText(report);
-      if (fx.maxMs) assert.ok(Date.now() - t0 < fx.maxMs, `took ${Date.now() - t0} ms:\n${text}`);
-      if (fx.expectStop) {
-        assert.equal(report.verdict, 'stopped', text);
-        assert.equal(report.findings.at(-1)!.step, fx.expectStop, text);
-        if (fx.expectText) assert.match(report.findings.at(-1)!.summary, fx.expectText, text);
-      } else if (fx.expectNeed) {
-        assert.equal(report.verdict, 'needs-client-id', text);
-        assert.equal(report.failedStep, undefined, text);
-        const need = report.findings.at(-1)!;
-        assert.equal(need.step, 'register', text);
-        assert.match(need.fix!, /https:\/\/claude\.ai\/api\/mcp\/auth_callback/);
-        assert.match(need.summary, fx.expectText!, text);
-      } else if (fx.expectFail === null) {
-        assert.equal(report.verdict, 'pass', text);
-        const warns = report.findings.filter((f) => f.status === 'warn');
-        assert.deepEqual(warns.map((f) => f.step), fx.expectWarn ?? [], 'warnings:\n' + text);
-        if (fx.expectText) assert.match(warns.at(-1)!.summary, fx.expectText, text);
-      } else {
-        assert.equal(report.verdict, 'fail', text);
-        assert.equal(report.failedStep, fx.expectFail, text);
-        const failing = report.findings.at(-1)!;
-        assert.ok(failing.fix, 'a failure must say how to fix it');
-        if (fx.expectText) assert.match(failing.summary, fx.expectText, text);
+// Together, because most of the time goes into waiting for servers that do not answer.
+describe('fixtures', { concurrency: 8 }, () => {
+  for (const fx of FIXTURES) {
+    test(`${fx.expectFail ? `fails at ${fx.expectFail}` : fx.expectNeed ? 'needs a client ID' : 'clean'}: ${fx.name} [--host ${fx.host}]`, async () => {
+      const probe = await startProbe({ faults: fx.faults, auth: fx.auth ?? true, mcpPath: fx.mcpPath });
+      try {
+        const t0 = Date.now();
+        const url = fx.enterBareOrigin ? probe.base : probe.url;
+        const report = await runCheck(url, { host: fx.host, allowLocal: true, timeoutMs: 1500 });
+        const text = formatText(report);
+        if (fx.maxMs) assert.ok(Date.now() - t0 < fx.maxMs, `took ${Date.now() - t0} ms:\n${text}`);
+        if (fx.expectStop) {
+          assert.equal(report.verdict, 'stopped', text);
+          assert.equal(report.findings.at(-1)!.step, fx.expectStop, text);
+          if (fx.expectText) assert.match(report.findings.at(-1)!.summary, fx.expectText, text);
+        } else if (fx.expectNeed) {
+          assert.equal(report.verdict, 'needs-client-id', text);
+          assert.equal(report.failedStep, undefined, text);
+          const need = report.findings.at(-1)!;
+          assert.equal(need.step, 'register', text);
+          assert.match(need.fix!, /https:\/\/claude\.ai\/api\/mcp\/auth_callback/);
+          assert.match(need.summary, fx.expectText!, text);
+        } else if (fx.expectFail === null) {
+          assert.equal(report.verdict, 'pass', text);
+          const warns = report.findings.filter((f) => f.status === 'warn');
+          assert.deepEqual(warns.map((f) => f.step), fx.expectWarn ?? [], 'warnings:\n' + text);
+          if (fx.expectText) assert.match(warns.at(-1)!.summary, fx.expectText, text);
+        } else {
+          assert.equal(report.verdict, 'fail', text);
+          assert.equal(report.failedStep, fx.expectFail, text);
+          const failing = report.findings.at(-1)!;
+          assert.ok(failing.fix, 'a failure must say how to fix it');
+          if (fx.expectText) assert.match(failing.summary, fx.expectText, text);
+        }
+      } finally {
+        await probe.close();
       }
-    } finally {
-      await probe.close();
-    }
-  });
-}
+    });
+  }
+});
 
 test('a server that asks for sign-in at tools/list goes through sign-in and shows each step once', async () => {
   const probe = await startProbe({ faults: ['signInAtToolsList'] });

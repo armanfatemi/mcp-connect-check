@@ -511,3 +511,42 @@ step-by-step questions, so these were made without asking.
       products (they appear as the setting, not as the cause), Supabase and
       Cloudflare Workers (the reports are about the hosted service, which needs
       an account).
+37. **The right address, old SSE servers and one-off failures (2026-12-24).**
+    The threads were read with `gh`, read-only.
+    - **Address.** In #426, #489 and #1017 the path was missing, and in #402
+      and #425 a web page was entered. The check now looks on the same site and
+      names an address only if it answers as an MCP server. A 401 counts only
+      with a `resource_metadata` pointer, because a bare one can come from
+      anything. The guesses come from 11,614 addresses in the MCP registry: 59%
+      end in `/mcp` right after the host, 12% in `/api/mcp`, 3% have no path.
+      `/v1/mcp` and `/api/v1/mcp` have under 1% each and are left out. The
+      result still fails, since the entered address does not work.
+    - A redirect to another host used to end with "register the target", even
+      when the target was a home page (mcp.typeform.com). It now says so.
+    - **Old SSE transport: implemented.** The check stopped at such servers,
+      and failed some that Claude can use: mcp.windsor.ai/sse answers POST with
+      404 and GET with a redirect to `/sse/`, which the official SDKs follow.
+      A server behind sign-in would also have failed after `--login`, because
+      the check then sent a POST. As in both SDKs, an address for messages on
+      another origin is refused. That is one explanation offered in #981, not
+      a confirmed one. Claude's own client was not seen, so this is marked
+      inferred.
+    - Not checked: a server at `/sse` that speaks only Streamable HTTP. By its
+      docs Claude would use the old transport there. The check still passes it.
+    - **One more try**, for requests that only read, and three times in a run
+      at most. `server/discover` is left out: hosts do not repeat it either, and
+      the only result is a warning. A firewall is named only if it gives the
+      same answer twice. Registration is not repeated, so one lost answer there
+      can still be taken for a refusal.
+    - **Asleep.** #475 is a sleeping Render instance. #449 (TLS reset) and #953
+      (DNS outage) are not, although `explain` lists the three together. The
+      long wait is only for servers that take the connection, as a hosting
+      platform does while it starts one. A 502 at the end of it is a dead app:
+      base-onchain-production.up.railway.app does that after 15 s. The time a
+      host waits is given only where it is documented (Claude 10 s, Codex 30 s).
+    - **DNS at several resolvers: not done.** In #1123 and #1129 the name was
+      missing for a while and was back when people looked, so asking two
+      resolvers once would have found nothing. #1331 was a typo in the name,
+      which a normal lookup finds. It would also send the hostname to two more
+      companies by default, which `--from-cloud` does only when asked. A failed
+      lookup is now repeated once, except on the page for strangers.

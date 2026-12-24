@@ -112,9 +112,19 @@ function quoted(before: RegExp, text: string): string {
   }
 }
 
+const copyAddress = (c: Context) => (c.wp ? 'Open the settings of the MCP plugin, and copy the address from there. Every character counts.' : 'Look up the exact address in the settings or the instructions of your MCP server. It often ends in /mcp. On a WordPress site, the settings of the MCP plugin show it.');
 const updatePlugin = (c: Context) => (c.wp ? 'In WordPress, open Plugins and update the MCP plugin. A newer version may have solved it.' : 'If you did not build it yourself, look for a newer version.');
 const sendDeveloper = (c: Context) => `If that does not help, send the message below to ${c.wp ? 'the developer of the plugin' : 'whoever built it'}.`;
 const developer = (c: Context): Pick<Draft, 'who' | 'steps'> => ({ who: 'developer', steps: [updatePlugin(c), sendDeveloper(c)] });
+
+/** The check found the MCP server at another address. */
+const elsewhere = (c: Context, title: string): Draft => ({
+  title,
+  why: `But there is one close by. ${c.n} needs the exact address, and does not look for it.`,
+  who: 'you',
+  steps: [`Enter this address in ${c.n} instead, if you recognise it as yours:`],
+  enter: c.f.endpoint,
+});
 
 const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
   https: (c) => ({
@@ -159,15 +169,21 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
     steps: ["In your web host's control panel, look for SSL or HTTPS, and renew the certificate there.", 'If you find nothing there, send your web host the message below.'],
     ask: `Please repair the HTTPS certificate of ${c.host}. It has to be valid, cover this name, and be installed with its full chain (the certificate and the intermediates).`,
   }),
+  asleep: (c) => ({
+    title: 'The server was asleep, and took long to wake up.',
+    why: `Free hosting plans stop a site that nobody visits, and start it again at the next visit. ${c.n} may give up before the server is awake.`,
+    who: 'you',
+    steps: [`For now: open https://${c.host}/ in your browser, wait until something appears, and connect in ${c.n} right after.`, 'To solve it for good, choose a plan at your web host that does not put the site to sleep.'],
+  }),
   unreachable: (c) => {
     const { summary } = c.f;
-    if (/answers at \/, but not/.test(summary)) {
+    if (/answers at \/, but not|the gateway in front of it/.test(summary)) {
       return {
         title: 'Your site works, but its MCP server does not answer.',
-        why: 'The site itself answers. Only the part behind this address stays silent, so that part is probably stopped or stuck.',
+        why: 'Something at this address does respond. Only the part behind this address stays silent, so that part is probably stopped or stuck.',
         who: 'host',
         steps: [c.wp ? 'In WordPress, open Plugins, and turn the MCP plugin off and on again.' : 'Restart the MCP server, if you can.', 'If that does not help, send your web host the message below.'],
-        ask: `The site ${c.host} answers, but requests to ${c.url} get no answer. Please check that the program behind that address is running and that the web server passes requests on to it. The error log of the web server should say more.`,
+        ask: `Requests to ${c.url} get no answer from the MCP server, although ${c.host} can be reached. Please check that the program behind that address is running and that the web server passes requests on to it. The error log of the web server should say more.`,
       };
     }
     if (/does answer Google Cloud/.test(summary)) {
@@ -205,15 +221,16 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
     steps: ['Give the server an address under a domain name of your own. In Cloudflare this is called a named tunnel.'],
   }),
   'url-redirect': (c) => {
+    if (c.f.endpoint) return elsewhere(c, 'The address sends visitors on, and there is no MCP server at it.');
     const text = `${c.f.summary}\n${c.f.fix ?? ''}`;
-    const to = /really answers on \((\S+)\), not/.exec(text)?.[1] ?? /redirects \(\d+\) to (\S+) on the same host/.exec(text)?.[1] ?? /redirect \(\d+\) to (\S+)\.\n/.exec(text)?.[1];
+    const to = /really answers on \((\S+)\), not/.exec(text)?.[1] ?? /redirects \(\d+\) to (\S+) on the same host/.exec(text)?.[1];
     const target = to && URL.canParse(to, c.url) ? new URL(to, c.url) : undefined;
     const enter = target?.protocol === 'https:' || target?.hostname === c.host ? target.href : undefined;
     return {
       title: 'The address sends visitors on to another address.',
       why: 'A browser follows along without a word. An app can lose its request, or its sign-in, on the way.',
       who: 'you',
-      steps: enter ? [`Enter this address in ${c.n} instead, if you recognise it as yours:`] : ['Open the address in your browser, and see which address it ends on.', `Enter that one in ${c.n}.`],
+      steps: enter ? [`Enter this address in ${c.n} instead, if you recognise it as yours:`] : [copyAddress(c), `Enter that address here to check it, and then in ${c.n}.`],
       enter,
     };
   },
@@ -293,14 +310,25 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
     ...developer(c),
     ask: 'The MCP server answers "200 OK" to the first message (initialize), but without an answer that can be read. Please return the full JSON-RPC result as application/json or text/event-stream, and check that no proxy holds it back.',
   }),
-  'legacy-sse': (c) => ({
-    title: `The server uses an old way of connecting that ${c.n} does not try here.`,
-    why: 'The way apps and MCP servers connect was replaced in 2025. This server still uses the old one.',
+  'legacy-sse': (c) => {
+    if (c.f.endpoint) return elsewhere(c, `This address uses an old way of connecting that ${c.n} does not try here.`);
+    const works = c.f.status === 'warn';
+    return {
+      title: works ? 'The server uses an old way of connecting.' : `The server uses an old way of connecting that ${c.n} does not try here.`,
+      why: `The way apps and MCP servers connect was replaced in 2025. This server still uses the old one.${works ? ` ${c.n} can still use it. Newer apps cannot.` : ''}`,
+      ...developer(c),
+      steps: [updatePlugin(c), ...(c.id === 'claude' && !works ? ['If the server also has an address that ends in /sse, enter that one in Claude for now.'] : []), sendDeveloper(c)],
+      ask: `The MCP server offers only the old HTTP+SSE transport. ${works ? 'Newer apps need' : `${c.n} needs`} Streamable HTTP at this address. Please add it.`,
+    };
+  },
+  'sse-endpoint': (c) => ({
+    title: `The server sends ${c.n} on to an address that does not work.`,
+    why: `The server first tells ${c.n} where to send its messages. That second address is wrong, or something in front of the server does not let the messages through.`,
     ...developer(c),
-    steps: [updatePlugin(c), ...(c.id === 'claude' ? ['If the server also has an address that ends in /sse, enter that one in Claude for now.'] : []), sendDeveloper(c)],
-    ask: `The MCP server offers only the old HTTP+SSE transport. ${c.n} needs Streamable HTTP at this address. Please add it.`,
+    ask: `The event stream of the MCP server opens, but the address it names for messages does not work from outside. It has to be on https://${c.host}, and the proxy in front has to pass it on. Moving to Streamable HTTP solves this too.`,
   }),
   'not-mcp': (c) => {
+    if (c.f.endpoint) return elsewhere(c, 'There is no MCP server at this exact address.');
     const status = /got HTTP (5\d\d)/.exec(c.f.summary)?.[1];
     if (status) {
       return {
@@ -311,7 +339,7 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
         ask: `Requests to ${c.url} get HTTP ${status}. Please look in the error log for the reason, and check that the program behind that address is running.`,
       };
     }
-    const copy = c.wp ? 'Open the settings of the MCP plugin, and copy the address from there. Every character counts.' : 'Look up the exact address in the settings or the instructions of your MCP server. It often ends in /mcp. On a WordPress site, the settings of the MCP plugin show it.';
+    const copy = copyAddress(c);
     return {
       title: 'There is no MCP server at this exact address.',
       why: 'The site answers, but with something else: an ordinary web page, or "not found".',

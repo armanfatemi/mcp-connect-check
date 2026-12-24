@@ -266,12 +266,13 @@ test('no URL that a server can name leads to a private address', async (t) => {
     authorization_endpoint: { change: inJson(AS, 'authorization_endpoint', same), used: true },
     token_endpoint: { change: inJson(AS, 'token_endpoint', same), used: true },
     revocation_endpoint: { change: inJson(AS, 'revocation_endpoint', same), used: true },
+    // Tried without a token, to see whether an MCP server answers there.
+    'redirect of the server to another host (307)': { change: redirect(/^\/mcp/, 307), used: true },
+    'redirect of the server to another host (302)': { change: redirect(/^\/mcp/, 302), used: true },
     // The check does not open these today. If it starts to, the guard must hold there too.
     resource: { change: inJson(PRM, 'resource', same), used: false },
     issuer: { change: inJson(AS, 'issuer', same), used: false },
     jwks_uri: { change: inJson(AS, 'jwks_uri', same), used: false },
-    'redirect of the server (307)': { change: redirect(/^\/mcp/, 307), used: false },
-    'redirect of the server (302)': { change: redirect(/^\/mcp/, 302), used: false },
     'redirect of the resource metadata': { change: redirect(PRM, 302), used: false },
     'redirect of the issuer metadata': { change: redirect(AS, 302), used: false },
     'redirect of the sign-in page': { change: redirect(/authorize/, 302), used: false },

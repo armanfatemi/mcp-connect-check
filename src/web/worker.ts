@@ -68,6 +68,7 @@ if (refused) {
   const report = await runCheck(job.url, {
     host: job.host,
     timeoutMs: job.timeoutMs,
+    wakeMs: 25_000, // the page stops the whole check after a minute
     allowLocal: job.allowLocal,
     noRegister: true,
     cloud: job.cloud,

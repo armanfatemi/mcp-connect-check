@@ -31,7 +31,9 @@ export type Fault =
   | 'signInAtToolsList' // initialize is open, tools/list answers 401
   | 'plainJsonError' // the platform answers 404 with a JSON error that is not JSON-RPC
   | 'webPage' // the URL serves a web page with HTTP 200
-  | 'sseBehindSignIn' // POST gets a web page, GET (legacy SSE) asks for sign-in
+  | 'sseBehindSignIn' // POST gets a web page, GET (legacy SSE) asks for sign-in and works with a token
+  | 'sseEndpointElsewhere' // with legacySseOnly: names an internal address for messages (claude-ai-mcp#981)
+  | 'sseMessagesBlocked' // with legacySseOnly: a proxy does not pass the messages on
   | 'modernOnly' // rejects legacy initialize (2026-07-28 only)
   | 'modernOnlyUnnamed' // the same, refusing with -32020, as for a request without the new headers (Cursor forum, 172536)
   | 'legacyOnly' // refuses 2026-07-28 with HTTP 400, as the TypeScript SDK 1.x does
@@ -95,6 +97,8 @@ export interface ProbeOptions {
   faults?: Fault[];
   mcpPath?: string; // default /mcp
   onLog?: (e: LogEntry) => void;
+  /** Sees each request first. True means that it answered, or dropped the connection. Only tests set it. */
+  intercept?: (req: http.IncomingMessage, res: http.ServerResponse, body: unknown) => boolean | Promise<boolean>;
   /** Override the issuer/base URL the server advertises (e.g. behind a public tunnel). */
   publicBase?: string;
   /** A client registered by hand. Without a secret it is a public one. */
@@ -252,6 +256,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
     const form = (body as Record<string, string>) ?? {};
 
     try {
+      if (await opts.intercept?.(req, res, body)) return finish(0, undefined, 'intercepted');
       // --- an edge firewall in front of everything ---
       if (faults.has('blockHostUserAgent') && /Claude-User/i.test(String(req.headers['user-agent'] ?? ''))) {
         res.writeHead(403, { 'content-type': 'text/html' });
@@ -466,11 +471,16 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       }
 
       // --- Legacy HTTP+SSE transport (2024-11-05) ---
-      if (faults.has('legacySseOnly')) {
+      if (faults.has('legacySseOnly') || faults.has('sseBehindSignIn')) {
+        const token = /^Bearer (.+)$/i.exec(String(req.headers.authorization ?? ''))?.[1] ?? '';
+        const open = !faults.has('sseBehindSignIn') || accessTokens.has(token);
+        if (!open && ((req.method === 'GET' && url.pathname === mcpPath) || url.pathname === '/messages')) return json(401, { error: 'unauthorized' });
+        if (faults.has('sseMessagesBlocked') && url.pathname === '/messages') return json(404, { error: 'not_found' });
         if (req.method === 'GET' && url.pathname === mcpPath) {
           const sid = rand().slice(0, 16);
+          const to = `${faults.has('sseEndpointElsewhere') ? 'http://app.internal:3000' : ''}/messages?sessionId=${sid}`;
           res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
-          res.write(`event: endpoint\ndata: /messages?sessionId=${sid}\n\n`);
+          res.write(`event: endpoint\ndata: ${to}\n\n`);
           sseSessions.set(sid, res);
           req.on('close', () => sseSessions.delete(sid));
           return finish(200, { event: 'endpoint', data: `/messages?sessionId=${sid}` }, 'legacy SSE stream opened');
@@ -478,13 +488,13 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         if (req.method === 'POST' && url.pathname === '/messages') {
           const stream = sseSessions.get(url.searchParams.get('sessionId') ?? '');
           if (!stream) return json(404, { error: 'unknown session' });
-          const reply = mcpReply(body as JsonRpc);
+          const reply = faults.has('toolsListHangs') && (body as JsonRpc).method === 'tools/list' ? undefined : mcpReply(body as JsonRpc);
           if (reply) stream.write(`event: message\ndata: ${JSON.stringify(reply)}\n\n`);
           res.writeHead(202);
           res.end('Accepted');
           return finish(202, reply);
         }
-        if (url.pathname === mcpPath) {
+        if (url.pathname === mcpPath && !faults.has('sseBehindSignIn')) {
           res.writeHead(405, { allow: 'GET' });
           res.end();
           return finish(405);
@@ -494,7 +504,6 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       // --- Streamable HTTP MCP endpoint ---
       if (url.pathname === mcpPath || ((faults.has('resourceMismatch') || faults.has('redirectSameHost')) && url.pathname === mcpPath + '/')) {
         if (faults.has('plainJsonError')) return json(404, { error: 'not_found', error_description: 'The requested resource was not found' });
-        if (faults.has('sseBehindSignIn') && req.method === 'GET') return json(401, { error: 'unauthorized' });
         if (faults.has('webPage') || faults.has('sseBehindSignIn')) {
           res.writeHead(200, { 'content-type': 'text/html' });
           res.end('<!DOCTYPE html><html><head><title>Example product</title></head><body>Welcome</body></html>');

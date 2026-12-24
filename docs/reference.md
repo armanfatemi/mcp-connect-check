@@ -112,10 +112,10 @@ which only ChatGPT knows.
 
 | Step | Fails when | Issue it came from |
 |---|---|---|
-| `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token); for Claude, the URL uses a port other than 443. A same-host 307/308 is a warning, and so is a `trycloudflare.com` address for Claude | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121), [#1319](https://github.com/anthropics/claude-ai-mcp/issues/1319), [#1231](https://github.com/anthropics/claude-ai-mcp/issues/1231) |
+| `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token); for Claude, the URL uses a port other than 443. A same-host 307/308 is a warning, and so are a `trycloudflare.com` address for Claude and a server that [has to wake up first](#slow-and-unsteady-servers) | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121), [#1319](https://github.com/anthropics/claude-ai-mcp/issues/1319), [#1231](https://github.com/anthropics/claude-ai-mcp/issues/1231), [#475](https://github.com/anthropics/claude-ai-mcp/issues/475) |
 | `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`). If your own computer gets no answer, `reach` uses the same test to say whether the server is down or only blocked for you | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
 | `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one, or answers with a CAPTCHA or bot-check page | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244), [#1442](https://github.com/anthropics/claude-ai-mcp/issues/1442) |
-| `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only; the server speaks only 2026-07-28 and the host cannot use that ([more](#how-hosts-open-the-connection)); after a refused `server/discover`, the next request on the same connection fails (Claude Code; a warning for Claude and ChatGPT); `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401, or answers with a web page | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981), [claude-code#116260](https://github.com/anthropics/claude-code/issues/116260) |
+| `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only and the host does not use that, or its address for messages does not work ([more](#the-old-httpsse-transport)); the server speaks only 2026-07-28 and the host cannot use that ([more](#how-hosts-open-the-connection)); after a refused `server/discover`, the next request on the same connection fails (Claude Code; a warning for Claude and ChatGPT); `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401, or answers with a web page ([it then looks for the right address](#the-right-address)) | [claude-ai-mcp#426](https://github.com/anthropics/claude-ai-mcp/issues/426), [#981](https://github.com/anthropics/claude-ai-mcp/issues/981), [claude-code#116260](https://github.com/anthropics/claude-code/issues/116260) |
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
 | `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` names a different server (a trailing slash or a shorter path is a warning). Missing metadata is only a warning when the MCP origin has authorization server metadata | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
 | `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT); for Claude, a sign-in endpoint it calls is not on port 443; for Codex, the sign-in page is on another origin than the issuer and the token endpoint, without issuer identification. For Claude, naming no scopes is a warning | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [codex#52997](https://github.com/openai/codex/issues/52997), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301), [#1155](https://github.com/anthropics/claude-ai-mcp/issues/1155) |
@@ -146,6 +146,37 @@ host would use.
 You do not have to support `server/discover`. Any quick error is fine, such as
 the HTTP 400 of the older SDKs. Not answering at all is a warning, because
 the host waits for it on every connection.
+
+### The right address
+
+When the address answers with a web page, 404, 405 or a redirect that hosts
+cannot use, the check looks for the MCP server: where the redirect leads, the
+`resource` in the site's resource metadata, the same address with or without
+the slash at the end, `/mcp` below it, `/mcp`, `/api/mcp`, `/`, and `/sse` for
+hosts that use the old transport. That is about eight small requests, all to
+the same site except for the redirect. An address is named only if it answers
+`initialize` as an MCP server does, or with a 401 that points at MCP sign-in
+metadata. `fix` then offers to go on with it. A site can have more than one
+MCP server, so check that it is the one you mean.
+
+### The old HTTP+SSE transport
+
+Claude uses it when the address ends in `/sse`
+([docs](https://claude.com/docs/connectors/custom/add-unlisted)). Claude Code,
+Cursor and VS Code use it when the server does not accept Streamable HTTP. For
+these hosts the check does the same, says that the transport is deprecated, and
+runs the later steps over it. ChatGPT and Codex do not use it.
+
+### Slow and unsteady servers
+
+- A request that changes nothing is sent once more when it gets no answer, or
+  502, 503 or 504. A note at the end lists the requests that worked only the
+  second time. This happens at most three times in a run, after the first
+  request. Registering a client and exchanging a code are never repeated.
+- If the first request gets no answer in time, but the server takes the
+  connection, the check waits up to 45 seconds more (25 on the web page). A
+  server that then answers was probably asleep. That is a warning, because a
+  host may not wait that long.
 
 ## Things to know before you run it
 
