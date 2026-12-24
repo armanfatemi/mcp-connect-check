@@ -2,6 +2,7 @@
 // removed, and a plain statement of which side to look at.
 import type { Finding, Report } from './check/run.ts';
 import { HOSTS } from './hosts.ts';
+import { OWN_FIELDS, Secrets, mapStrings } from './safe.ts';
 
 export type Side = 'server' | 'network' | 'host' | 'setup' | 'unknown';
 
@@ -30,6 +31,8 @@ export function likelySide(r: Report): { side: Side; label: string; text: string
 const SECRET_KEYS = 'code|code_verifier|state|token|access_token|refresh_token|id_token|client_secret|registration_access_token|password|api_?key|key|secret|session_?id';
 const PLAIN_QUERY = new Set(['response_type', 'client_id', 'redirect_uri', 'code_challenge_method', 'resource', 'scope', 'iss', 'error', 'error_description', 'host', 'grant_type', 'rest_route']);
 
+const SECRET_NAME = new RegExp(`^(?:${SECRET_KEYS})$`, 'i');
+
 /** A path segment that looks like a key rather than a word: some servers put one in the URL. */
 function looksSecret(seg: string): boolean {
   if (seg.length < 12) return false;
@@ -37,22 +40,28 @@ function looksSecret(seg: string): boolean {
   return digits >= 3 || (seg.length >= 20 && /^[A-Za-z0-9]+$/.test(seg) && /[a-z]/.test(seg) && /[A-Z]/.test(seg));
 }
 
-/** An address inside a query value has a path and a query of its own. */
-function redactNested(value: string): string {
+/** An address inside a query value has a path and a query of its own. A server can nest them without end, so this stops somewhere. */
+function redactNested(value: string, depth: number): string {
+  if (depth >= 3) return /^[\w.~-]*$/.test(value) ? value : '[redacted]';
   try {
     const plain = decodeURIComponent(value);
-    const clean = redactText(plain);
+    const clean = redact(plain, depth + 1);
     return clean === plain ? value : encodeURIComponent(clean);
   } catch {
     return '[redacted]';
   }
 }
 
-export function redactText(text: string): string {
+const NAMED_SECRET = new RegExp(`https?:\\/\\/[^\\s"'<>()\\]]+|([?&](?:${SECRET_KEYS})=)[^\\s&#"'<>()\\]]+`, 'gi');
+
+export const redactText = (text: string): string => redact(text, 0);
+
+function redact(text: string, depth: number): string {
   return text
     .replace(/\b(Bearer|Basic)\s+[\w.~+/=-]{6,}/gi, '$1 <redacted>')
     .replace(new RegExp(`("(?:${SECRET_KEYS})"\\s*:\\s*")[^"]*`, 'gi'), '$1<redacted>')
-    .replace(/https?:\/\/[^\s"'<>()\]]+/g, (raw) => {
+    .replace(NAMED_SECRET, (raw, name?: string) => {
+      if (name) return `${name}[redacted]`; // an address without its host
       const [beforeHash] = raw.split('#');
       const q = beforeHash.indexOf('?');
       const base = q === -1 ? beforeHash : beforeHash.slice(0, q);
@@ -65,7 +74,7 @@ export function redactText(text: string): string {
         .map((kv) => {
           const [k, ...v] = kv.split('=');
           if (!v.length) return '[redacted]'; // a bare key can be the secret itself
-          return PLAIN_QUERY.has(k) ? `${k}=${redactNested(v.join('='))}` : `${k}=[redacted]`;
+          return PLAIN_QUERY.has(k) ? `${k}=${redactNested(v.join('='), depth)}` : `${k}=[redacted]`;
         })
         .join('&');
       return `${path}?${query}`;
@@ -75,24 +84,59 @@ export function redactText(text: string): string {
 const MARK: Record<Finding['status'], string> = { pass: 'ok', fail: 'FAIL', warn: 'warning', skip: 'skipped', stop: 'stopped', need: 'client ID needed' };
 const needsDetail = (f: Finding) => f.status === 'fail' || f.status === 'warn' || f.status === 'stop' || f.status === 'need';
 // Server text must not become a link, an image or a mention where the report is pasted.
-const cell = (s: string) => redactText(s).replace(/\s+/g, ' ').replace(/([\\|<>`[\]!])/g, '\\$1').replace(/@(?=\w)/g, '@\u200b');
-
-/** Findings also name the path on its own, where redactText cannot tell it from other text. No brackets: they would end the URL for redactText. */
-function hidePathSecrets(url: string, text: string): string {
-  for (const seg of new URL(url).pathname.split('/')) if (looksSecret(seg)) text = text.replaceAll(seg, 'REDACTED');
-  return text;
+const escaped = (s: string) => s.replace(/([\\|<>`[\]!&])/g, '\\$1').replace(/@(?=\w)/g, '@\u200b');
+/** What GitHub makes a link of by itself: addresses, and references to issues, which also show up in the issue they name. Not in a code span. */
+const LINKED = /(?:\w+:\/\/|www\.)[^\s`|<>]*[^\s`|<>.,:;!?)\]'"]|(?<![\w/])(?:[\w.-]+\/[\w.-]+)?#\d+\b|\bGH-\d+\b/gi;
+function cell(s: string): string {
+  const text = redactText(s).replace(/\s+/g, ' ');
+  let out = '';
+  let at = 0;
+  for (const m of text.matchAll(LINKED)) {
+    out += `${escaped(text.slice(at, m.index))}\`${m[0]}\``;
+    at = m.index + m[0].length;
+  }
+  return out + escaped(text.slice(at));
 }
-const withoutPathSecrets = (r: Report) => JSON.parse(hidePathSecrets(r.url, JSON.stringify(r))) as Report;
+
+/** What is secret in the entered address. Findings repeat parts of it, on their own or written in another way, where redactText cannot tell. */
+function secretsIn(url: string): Secrets {
+  const u = new URL(url);
+  const segments = u.pathname.split('/');
+  const known = [u.origin, ...segments.filter((s) => !looksSecret(s))].join(' ');
+  const secrets = new Secrets(known);
+  // No brackets: they would end the URL for redactText.
+  const add = (value: string) => {
+    try {
+      value = decodeURIComponent(value);
+    } catch {
+      /* as it is */
+    }
+    secrets.add(value, 'REDACTED', looksSecret(value) || value.length >= 16);
+  };
+  for (const s of segments) if (looksSecret(s)) add(s);
+  for (const s of [u.username, u.password, u.hash.slice(1)]) if (s.length >= 4) add(s);
+  for (const kv of u.search.slice(1).split('&')) {
+    const [name, ...rest] = kv.split('=');
+    const value = rest.length ? rest.join('=') : name; // a bare key can be the secret itself
+    // Short words turn up in ordinary text, and there is little to guess about them.
+    if (looksSecret(value) || (!PLAIN_QUERY.has(name) && value.length >= (SECRET_NAME.test(name) ? 6 : 16))) add(value);
+  }
+  return secrets;
+}
+const withoutUrlSecrets = (r: Report): Report => {
+  const secrets = secretsIn(r.url);
+  return mapStrings(r, (s) => secrets.hide(s), OWN_FIELDS);
+};
 
 /** One text about a checked server, fit to send to someone else. */
-export const shareableText = (url: string, text: string) => redactText(hidePathSecrets(url, text));
+export const shareableText = (url: string, text: string) => redactText(secretsIn(url).hide(text));
 
 export function shareableMarkdown(all: Report[]): string {
-  const reports = all.map(withoutPathSecrets);
+  const reports = all.map(withoutUrlSecrets);
   const out: string[] = ['# mcp-connect-check report', ''];
   for (const r of reports) {
     const side = likelySide(r);
-    out.push(`## ${r.hostName}`, '', `Server: \`${redactText(r.url)}\``, '', `**Where to look: ${side.label}.** ${side.text}`, '');
+    out.push(`## ${r.hostName}`, '', `Server: \`${redactText(r.url).replace(/`/g, '%60')}\``, '', `**Where to look: ${side.label}.** ${side.text}`, '');
     out.push('| Step | Result | Details |', '|---|---|---|');
     for (const f of r.findings) out.push(`| \`${f.step}\` | ${MARK[f.status]} | ${cell(f.summary)} |`);
     out.push('');
@@ -116,7 +160,7 @@ export function shareableMarkdown(all: Report[]): string {
 const esc = (s: string) => redactText(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 export function shareableHtml(all: Report[]): string {
-  const reports = all.map(withoutPathSecrets);
+  const reports = all.map(withoutUrlSecrets);
   const link = (u: string) => `<li><a href="${esc(u)}">${esc(u)}</a></li>`;
   const step = (f: Finding) => `
     <li class="${f.status}">

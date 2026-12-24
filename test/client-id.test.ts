@@ -7,7 +7,7 @@ import { chmod, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { startProbe, type Fault, type ProbeOptions } from '../src/probe/server.ts';
-import { clientAuth, explainRefusal, isJwt, isMicrosoft, providerName, safeForSecret, scrubber, type ManualClient } from '../src/check/client.ts';
+import { clientAuth, explainRefusal, isJwt, isMicrosoft, providerName, safeForSecret, secretForms, type ManualClient } from '../src/check/client.ts';
 import { runCheck, type Finding, type Report } from '../src/check/run.ts';
 import { SOURCES } from '../src/check/sources.ts';
 import { agentPrompt, fixLoop } from '../src/fix/loop.ts';
@@ -16,6 +16,7 @@ import { detectIdp } from '../src/fix/stack.ts';
 import { HOSTS, typedCallback, type HostId } from '../src/hosts.ts';
 import type { LoginOptions } from '../src/login.ts';
 import { formatSummary, formatText } from '../src/report.ts';
+import { Secrets } from '../src/safe.ts';
 import { likelySide, shareableHtml, shareableMarkdown } from '../src/share.ts';
 import { resultView } from '../src/web/view.ts';
 
@@ -65,7 +66,7 @@ async function run({ host = 'claude', registered = {}, typed = {}, login = false
 
 test('a typed client ID connects where the host cannot register, and nothing is registered', async () => {
   for (const [registered, typed] of [[{}, {}], [{ secret: SECRET }, { secret: SECRET }]]) {
-    const { report, text, log } = await run({ registered, typed });
+    const { report, text, log } = await run({ registered, typed, login: 'secret' in typed });
     assert.equal(report.verdict, 'pass', text);
     assert.equal(log.filter((e) => e.path === '/register').length, 0);
     assert.equal(log.find((e) => e.path === '/authorize')!.query.client_id, ID);
@@ -126,9 +127,9 @@ test('each host sends a typed secret its own way', () => {
 test('Basic is accepted from the hosts that send it, and Claude is told why it fails', async () => {
   const faults: Fault[] = ['noRegistration', 'secretBasicOnly'];
   const redirectUris = ['http://localhost:8787/callback', CLAUDE];
-  const cursor = await run({ faults, host: 'cursor', registered: { secret: SECRET, redirectUris }, typed: { secret: SECRET } });
+  const cursor = await run({ faults, host: 'cursor', registered: { secret: SECRET, redirectUris }, typed: { secret: SECRET }, login: true });
   assert.equal(cursor.report.verdict, 'pass', cursor.text);
-  const claude = await run({ faults, registered: { secret: SECRET }, typed: { secret: SECRET } });
+  const claude = await run({ faults, registered: { secret: SECRET }, typed: { secret: SECRET }, login: true });
   assert.equal(claude.last.cause, 'client-refused', claude.text);
   assert.match(claude.last.summary, /as client_secret_post, and the sign-in server lists only client_secret_basic/);
   assert.ok(claude.last.sources!.includes(SOURCES.claudeSecretPost.url));
@@ -140,7 +141,7 @@ test('a missing, a wrong and an unknown client are told apart', async () => {
   assert.match(missing.last.summary, /wants a client secret/);
   assert.match(missing.last.fix!, /MCP_CLIENT_SECRET/);
 
-  const wrong = await run({ registered: { secret: 'other' }, typed: { secret: SECRET } });
+  const wrong = await run({ registered: { secret: 'other' }, typed: { secret: SECRET }, login: true });
   assert.match(wrong.last.summary, /refuses the client ID with this secret/);
   noSecret(wrong.text, 'the text');
 
@@ -207,6 +208,7 @@ test('the secret is nowhere in the output, even when the server repeats it', asy
       faults: ['noRegistration', 'echoSecret', ...(host === 'claude' ? [] : (['secretBasicOnly'] as const))],
       registered: { secret: SECRET, redirectUris: [CLAUDE, 'http://localhost:8787/callback', 'http://127.0.0.1:3118/callback'] },
       typed: { secret: SECRET },
+      login: true,
     });
     assert.equal(r.report.failedStep, 'token', r.text);
     assert.match(r.text, /you\s+sent\s+grant_type/, 'the fixture must have repeated it');
@@ -221,9 +223,10 @@ test('the secret is nowhere in the output, even when the server repeats it', asy
 });
 
 test('a scrubbed text keeps no half of a secret', () => {
-  const scrub = scrubber({ id: ID, secret: SECRET });
-  for (const f of forms(SECRET)) assert.doesNotMatch(scrub(`<${f}>`), /S3cret|odd/);
-  assert.equal(scrubber({ id: ID })('text'), 'text');
+  const secrets = new Secrets(ID);
+  for (const f of secretForms({ id: ID, secret: SECRET })) secrets.add(f, '<client secret>');
+  for (const f of forms(SECRET)) assert.match(secrets.hide(`<${f}>`), /^<<client secret>=*>$/);
+  assert.deepEqual(secretForms({ id: ID }), []);
 });
 
 test('the secret is sent over https only, or to this computer', () => {

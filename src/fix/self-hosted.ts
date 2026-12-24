@@ -3,7 +3,7 @@
 // hosts to an address only they can reach.
 //
 // Run against the real products, except where a comment says otherwise:
-// scripts/verify-self-hosted.ts, DECISIONS 35.
+// scripts/verify-self-hosted.ts, DECISIONS 36.
 import type { Recipe, RecipeInput, Vars } from './recipes.ts';
 
 const DOC = {

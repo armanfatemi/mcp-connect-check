@@ -550,6 +550,31 @@ step-by-step questions, so these were made without asking.
       which a normal lookup finds. It would also send the hostname to two more
       companies by default, which `--from-cloud` does only when asked. A failed
       lookup is now repeated once, except on the page for strangers.
+38. **The tested server is not trusted (2026-12-24).** A security review found
+    that a hostile server could get secrets into reports, write to the terminal,
+    and lead the check to other addresses.
+    - **One way out.** All findings pass through `runCheck`, which hides secrets
+      and control characters. Before, each step had to remember it. A secret is
+      found in any encoding, and also as a piece of 8 characters, because texts
+      are cut. Pieces of up to 7 characters can remain.
+    - **https to http is a failure**, with `--allow-local` too. Some clients
+      follow such a redirect, but the token would travel in the open.
+    - **The client secret is sent only with `--login`**, and the address is shown
+      first. Before, a server that gave out a code by itself got the secret
+      without anyone watching.
+    - **The prompt for a coding agent** has one block with the server's text, as
+      JSON. The advice outside it is fixed for each cause, so it is a little
+      less exact than what a person sees. The exact text is in the block.
+    - **Private addresses** that a public server names are refused, as on the web
+      page. Unlike there, addresses in this computer's own public network are
+      allowed: people run the check next to their server. So is 198.18.0.0/15,
+      which some VPN apps use for every name. Behind a proxy
+      (`NODE_USE_ENV_PROXY`) the check looks at the address, but the proxy makes
+      the connection, so a name that changes in between is not caught.
+    - The entered address over https is not checked again: its certificate proves
+      who answers.
+    - An address found on the site is offered only if it is made of ordinary
+      characters, since people are told to enter it.
 39. **A relay that no server can end (2026-12-24).** A security review found
     that a wrong `Content-Length` ended the relay and lost the recording.
     - **The host gets what it would get without the relay**, as far as that is

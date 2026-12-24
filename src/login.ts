@@ -11,6 +11,8 @@ export interface LoginOptions {
   timeoutMs: number;
   /** Show the sign-in page to the person. */
   open(url: string): Promise<void>;
+  /** Tell the person which server gets their client secret, before it is sent. */
+  sendsSecretTo?(origin: string): void;
   /** Ask for the address the browser ended on, for callbacks we cannot receive. */
   paste(redirectUri: string, signal: AbortSignal): Promise<string>;
 }
@@ -109,6 +111,9 @@ export function terminalLogin(timeoutMs = 300_000): LoginOptions {
       const child = spawn(cmd as string, args as string[], { stdio: 'ignore', detached: true });
       child.on('error', () => {});
       child.unref();
+    },
+    sendsSecretTo(origin) {
+      process.stderr.write(`\nYour client secret goes to ${origin} once you are signed in. Your server names that address as its token endpoint.\nIf you do not know it, press Ctrl+C.\n`);
     },
     async paste(redirectUri, signal) {
       process.stderr.write(

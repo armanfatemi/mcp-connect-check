@@ -7,6 +7,9 @@ import { openSse } from './sse.ts';
 /** /mcp and /api/mcp are the paths of 70% of 11,614 servers in the MCP registry (2026-12-23). The root comes next. */
 const USUAL = ['/mcp', '/api/mcp', '/'];
 
+/** People are told to enter this address, and it can be the server's own words: nothing but an ordinary address. */
+const PLAIN = /^https?:\/\/[\w.:[\]-]+(\/[\w.~%/@:+,-]*)?(\?[\w.~%=&+-]*)?$/;
+
 export interface Search {
   url: URL;
   /** Where the entered address redirects to. The only address on another origin that is tried. */
@@ -69,7 +72,7 @@ export async function findEndpoint(o: Search): Promise<Searched> {
     ...streams.map(async (url) => ({ url, ...(await stream(url)) })),
   ]);
   return {
-    found: results.find((x) => x.mcp)?.url,
+    found: results.find((x) => x.mcp && PLAIN.test(x.url))?.url,
     target: redirect.length ? results[0].r : undefined,
     tried: `Looked for the MCP server at: ${results.map((x) => `${x.url.startsWith(origin + '/') ? x.url.slice(origin.length) : x.url} (${x.mcp ? 'yes, ' : ''}${x.r.ok ? `HTTP ${x.r.status}` : x.r.error?.code})`).join(', ')}`,
   };

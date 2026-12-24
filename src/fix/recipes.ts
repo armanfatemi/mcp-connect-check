@@ -17,6 +17,10 @@ export interface Recipe {
   steps: string[];
   code?: string;
   docs: string[];
+  /** The steps are the finding's own text, which can quote the server. */
+  quotesFinding?: true;
+  /** Names in this recipe that the server chose. */
+  serverNames?: string[];
 }
 
 export interface RecipeInput {
@@ -193,7 +197,7 @@ function wordpress(i: RecipeInput, v: Vars): Recipe[] {
   const all = [i.report.url, ...i.report.findings.flatMap((f) => [f.summary, ...(f.evidence ?? [])])].join('\n');
   if (/rest_(not_logged_in|cannot_access)/.test(cause === 'registration-error' ? seen : cause === 'no-challenge' ? all : '')) {
     // Sign-in can live under another name than the MCP endpoint. JSON from PHP has \/ for /.
-    const names = [...new Set([...all.matchAll(/(?:\/wp-json\\?\/|rest_route=\/)([\w-]+)\\?\//g)].map((m) => m[1]))];
+    const names = [...new Set([...all.matchAll(/(?:\/wp-json\\?\/|rest_route=\/)([\w-]+)\\?\//g)].map((m) => m[1].slice(0, 40)))].slice(0, 5);
     return [
       {
         id: 'wp-rest-closed',
@@ -204,6 +208,7 @@ function wordpress(i: RecipeInput, v: Vars): Recipe[] {
         ],
         code: `if ( preg_match( '#^/(${names.join('|') || '<namespace of the MCP plugin>'})/#', $GLOBALS['wp']->query_vars['rest_route'] ?? '' ) ) return $result;`,
         docs: [DOC.wpRest],
+        serverNames: names,
       },
     ];
   }
@@ -517,20 +522,26 @@ function perProject(table: PerProject, title: string, i: RecipeInput, v: Vars): 
   });
 }
 
+/** URLs allow characters in a hostname that would end a string or a command in the code below. */
+const safeHost = (u: URL) => (/^([\w.-]+|\[[\da-f:.]+\])$/i.test(u.hostname) ? u.hostname : '<your hostname>');
+const safePath = (u: URL) => u.pathname.replace(/['();$`]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
 /** For a server, or a sign-in server, that Claude cannot reach because of its port. */
 function port443(i: RecipeInput): Recipe[] {
   const at = new URL(i.finding.address ?? i.report.url);
   const old = at.port || '8443';
+  const name = safeHost(at);
   return [
     {
-      title: `Serve ${at.hostname} on port 443`,
+      title: `Serve ${name} on port 443`,
       steps: [
         `If a router forwards port ${old} to your server, forward port 443 to it instead.`,
-        `If something else already uses port 443, let it pass requests for ${at.hostname} on. For nginx, use the block below with your own certificate paths.`,
+        `If something else already uses port 443, let it pass requests for ${name} on. For nginx, use the block below with your own certificate paths.`,
         'Then take the port out of the address you enter, and out of "resource", "authorization_servers", "issuer" and the endpoints in your metadata.',
       ],
-      code: `server {\n    listen 443 ssl;\n    server_name ${at.hostname};\n    ssl_certificate /path/to/fullchain.pem;\n    ssl_certificate_key /path/to/privkey.pem;\n    location / {\n        proxy_pass https://127.0.0.1:${old};\n        proxy_http_version 1.1;\n        proxy_buffering off;\n        proxy_read_timeout 3600s;\n        proxy_set_header Host $host;\n    }\n}`,
+      code: `server {\n    listen 443 ssl;\n    server_name ${name};\n    ssl_certificate /path/to/fullchain.pem;\n    ssl_certificate_key /path/to/privkey.pem;\n    location / {\n        proxy_pass https://127.0.0.1:${old};\n        proxy_http_version 1.1;\n        proxy_buffering off;\n        proxy_read_timeout 3600s;\n        proxy_set_header Host $host;\n    }\n}`,
       docs: ['https://claude.com/docs/connectors/custom/add-unlisted', DOC.nginx],
+      serverNames: at.hostname === new URL(i.report.url).hostname ? [] : [name],
     },
   ];
 }
@@ -544,13 +555,14 @@ const cloudMessage = (v: Vars): Recipe => ({
 
 export function recipesFor(i: RecipeInput): Recipe[] {
   const host = HOSTS[i.report.host];
-  if (i.finding.endpoint) return [{ title: 'Use the address of the MCP server', steps: [i.finding.fix!], docs: i.finding.docs ?? [] }];
+  if (i.finding.endpoint) return [{ title: 'Use the address of the MCP server', steps: [i.finding.fix!], docs: i.finding.docs ?? [], quotesFinding: true }];
   const u = new URL(i.report.url);
+  const origin = `${u.protocol}//${safeHost(u)}${u.port && `:${u.port}`}`;
   const v: Vars = {
-    host: u.hostname,
-    origin: u.origin,
-    path: u.pathname,
-    url: u.origin + u.pathname,
+    host: safeHost(u),
+    origin,
+    path: safePath(u),
+    url: origin + safePath(u),
     ranges: host.id === 'claude' ? ANTHROPIC_EGRESS.split(' and ') : undefined,
     rangesUrl: host.egressUrl,
     redirect: i.report.facts?.redirectUri ?? concreteRedirect(host.redirectUris[0]),
@@ -602,5 +614,5 @@ export function recipesFor(i: RecipeInput): Recipe[] {
   if (specific.length) return specific;
   const local = privateAddress(i, v);
   if (local.length) return local;
-  return [{ title: 'What to change', steps: [i.finding.fix || i.finding.why || i.finding.summary], docs: i.finding.docs ?? [] }];
+  return [{ title: 'What to change', steps: [i.finding.fix || i.finding.why || i.finding.summary], docs: i.finding.docs ?? [], quotesFinding: true }];
 }

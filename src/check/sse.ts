@@ -1,7 +1,7 @@
 // The transport from before Streamable HTTP (2024-11-05), which some hosts
 // still use: a GET opens an event stream, its first event names the address to
 // POST messages to, and the answers arrive on the stream.
-import { oneOff, parseSse, request, rpcFromResponse, type HttpResult, type ReqOptions, type RpcMessage } from './http.ts';
+import { currentRun, oneOff, parseSse, request, rpcFromResponse, type HttpResult, type ReqOptions, type RpcMessage } from './http.ts';
 
 /** Enough for one check, which keeps the stream open to the end. */
 const STREAM_MS = 120_000;
@@ -90,6 +90,7 @@ export async function openSse(from: URL, o: { headers: Record<string, string>; u
     clearTimeout(timer);
     if (typeof named === 'string') {
       const r: HttpResult = { ok: true, status: 200, headers: new Headers(), contentType: 'text/event-stream', text: `event: endpoint data: ${named}`, ms: 0 };
+      currentRun.getStore()?.secrets.received(r.headers, named); // the stream itself ends much later
       if (URL.canParse(named, url)) return { stream: new SseStream(url, new URL(named, url), () => stop.abort(), ended, answers, arrived), r, url };
       stop.abort();
       return { r, url };

@@ -28,11 +28,11 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'code exchange refused': { text: 'The sign-in service let you in, and then refused to give Claude its key.', finds: [] },
   'scopes the sign-in server refuses': { text: 'Claude asks for more permissions than the sign-in service allows, because your server does not say which ones it needs.', finds: ['scopes'] },
   'hostname not public': { text: 'The address works only inside your own network. Your browser can open it, but Claude cannot.', finds: ['dns'] },
-  'URL redirects to another host': { text: 'The address sends visitors on to another address, and the sign-in gets lost on the way.', finds: ['url-redirect'] },
+  'URL redirects to another host': { text: 'The address sends visitors on to another address, and the sign-in gets lost on the way.', finds: ['url-redirect', 'redirect-to-http'] },
   'trycloudflare.com address': { text: 'The server has a temporary trycloudflare.com address. The connection often breaks off after sign-in with those.', finds: ['quick-tunnel'] },
   'your account has no access': { text: 'Your account on that service is not allowed to use it with Claude.', finds: [] },
   'registration refused or rate limited': { text: 'The sign-in service does not accept Claude as a new app, or got too many requests.', finds: ['no-registration', 'needs-client-id'] },
-  'address is not the MCP endpoint': { text: 'The address is not the exact address of the MCP server. Often its last part is missing, such as /mcp.', finds: ['not-mcp', 'legacy-sse', 'url-redirect'] },
+  'address is not the MCP endpoint': { text: 'The address is not the exact address of the MCP server. Often its last part is missing, such as /mcp.', finds: ['not-mcp', 'legacy-sse', 'url-redirect', 'redirect-to-http'] },
   'sign-in documents missing or wrong': {
     text: 'The information about how to sign in is missing, or belongs to another address than the one you entered.',
     finds: ['no-challenge', 'resource-metadata', 'resource-mismatch', 'server-metadata', 'issuer-mismatch'],

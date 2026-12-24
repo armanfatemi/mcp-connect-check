@@ -5,7 +5,10 @@ import { recipesFor, type Recipe } from '../fix/recipes.ts';
 import { detectEdge, detectIdp, detectSelfHosted, detectWordPress, type ProjectKind } from '../fix/stack.ts';
 import { HOSTS, type HostId } from '../hosts.ts';
 import { likelySide, shareableMarkdown } from '../share.ts';
+import { command } from '../command.ts';
 import { STEPS, hiddenBlock, skipped, wordsFor, type Letter, type Words } from './words.ts';
+
+export { command };
 
 export interface StepView {
   id: StepId;
@@ -103,12 +106,6 @@ export function stepView(f: Finding, host: HostId): StepView {
     summary: signIn ? 'Stopped before registration and sign-in.' : f.summary,
     evidence: f.evidence ?? [],
   };
-}
-
-/** Quoted when needed: an address can hold characters a shell acts on. */
-export function command(url: string, host: HostId, flags = ''): string {
-  const arg = /^[\w:/.~%-]+$/.test(url) ? url : `'${url.replace(/'/g, '%27')}'`;
-  return `npx mcp-connect-check ${arg}${host === 'claude' ? '' : ` --host ${host}`}${flags}`;
 }
 
 export function resultView(r: Report, entered: string, allowLocal: boolean): Result {

@@ -1,11 +1,14 @@
 // Minimal HTTP helpers for check mode. Built on fetch; never follows
 // redirects on its own, so every hop is visible to the checks.
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import http from 'node:http';
 import https from 'node:https';
 import { pipeline } from 'node:stream';
 import zlib from 'node:zlib';
-import { guardedLookup, literalIp, refuseUrl, systemNames, type Guard, type Resolve } from './guard.ts';
+import { carriesSecret, type Secrets } from '../safe.ts';
+import { safeForSecret } from './client.ts';
+import { guardedLookup, literalIp, refusalFor, refuseUrl, systemNames, type Guard, type Resolve } from './guard.ts';
 
 export const NEUTRAL_UA = 'mcp-connect-check/0.2';
 export const BROWSER_UA =
@@ -72,6 +75,17 @@ export function guardRequests(g: Guard | undefined): void {
   guard = g;
 }
 
+/** What holds for every request of one check, whichever step sends it. */
+export interface RunRules {
+  /** Learns what is secret from each request and answer. */
+  secrets: Secrets;
+  /** Plain http is fine everywhere (--allow-local). */
+  allowLocal: boolean;
+  /** Which addresses a request to this URL may connect to. Undefined: any. */
+  guardFor(url: string): Promise<Guard | undefined>;
+}
+export const currentRun = new AsyncLocalStorage<RunRules>();
+
 /** The addresses of a name, asked in the same way as for a request. */
 export const resolveName: Resolve = (hostname) => (guard?.resolve ?? systemNames)(hostname);
 
@@ -79,9 +93,9 @@ export const resolveName: Resolve = (hostname) => (guard?.resolve ?? systemNames
  * One request without fetch, which retries a 421 by itself and can fail on its
  * own retry, and which cannot be told what addresses it may connect to.
  */
-async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
+async function plainRequest(url: string, o: ReqOptions, guard?: Guard): Promise<HttpResult> {
   const t0 = Date.now();
-  const failed = (error: HttpResult['error']): HttpResult => ({ ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error });
+  const failed = (error: HttpResult['error']) => noAnswer(error, Date.now() - t0);
   const refused = guard && refuseUrl(url, guard);
   if (refused) return failed(refused);
   const g = guard;
@@ -152,8 +166,26 @@ async function plainRequest(url: string, o: ReqOptions): Promise<HttpResult> {
   });
 }
 
+const noAnswer = (error: HttpResult['error'], ms = 0): HttpResult => ({ ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms, error });
+
 export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
-  if (guard || o.agent || o.connectMs || o.onText) return plainRequest(url, o);
+  const run = currentRun.getStore();
+  if (!run) return send(url, o, guard);
+  if (carriesSecret(o.headers, o.body) && !(URL.canParse(url) && safeForSecret(new URL(url), run.allowLocal))) return noAnswer({ code: 'NOT_HTTPS', message: 'the address does not use https, so nothing secret was sent to it' });
+  run.secrets.sent(o.headers, o.body);
+  const r = await send(url, o, guard ?? (await run.guardFor(url)));
+  run.secrets.received(r.headers, r.text);
+  return r;
+}
+
+/** Node was told to use the proxy of the environment, which looks up names itself. Only fetch goes through it here, and the web page never does. */
+const viaProxy = () => !guard && (process.env.NODE_USE_ENV_PROXY === '1' || [...process.execArgv, process.env.NODE_OPTIONS ?? ''].some((a) => a.includes('--use-env-proxy')));
+
+async function send(url: string, o: ReqOptions, guard: Guard | undefined): Promise<HttpResult> {
+  const direct = o.agent || o.connectMs || o.onText;
+  if (direct || (guard && !viaProxy())) return plainRequest(url, o, guard);
+  const refused = guard && (await refusalFor(url, guard));
+  if (refused) return noAnswer(refused);
   const t0 = Date.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), o.timeoutMs);
@@ -195,8 +227,8 @@ export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
     }
     return { ok: true, status: res.status, headers: res.headers, contentType, text, ms: Date.now() - t0, bodyTimedOut };
   } catch (e) {
-    if (/body length does not match/i.test(errCode(e).message)) return plainRequest(url, o);
-    return { ok: false, status: 0, headers: new Headers(), contentType: '', text: '', ms: Date.now() - t0, error: errCode(e) };
+    if (/body length does not match/i.test(errCode(e).message)) return plainRequest(url, o, guard);
+    return noAnswer(errCode(e), Date.now() - t0);
   } finally {
     clearTimeout(timer);
   }

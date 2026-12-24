@@ -4,7 +4,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import net from 'node:net';
 import { ANTHROPIC_EGRESS, HOSTS, callbackFor, codexAcceptsEndpoints, loopbackVariants, typedCallback, type Callback, type HostId, type HostProfile } from '../hosts.ts';
 import { findEndpoint } from './endpoint.ts';
-import { NO_PUBLIC_ADDRESS } from './guard.ts';
+import { NO_PUBLIC_ADDRESS, networkRules, type Network } from './guard.ts';
 import {
   BROWSER_UA,
   MAX_METADATA,
@@ -12,6 +12,7 @@ import {
   MODERN,
   NEUTRAL_UA,
   botChallenge,
+  currentRun,
   initializeBody,
   looksBlocked,
   modernRequest,
@@ -29,10 +30,11 @@ import {
   type ReqOptions,
   type RpcMessage,
 } from './http.ts';
-import { SECRET_ENV, clientAuth, explainRefusal, googleError, isJwt, isMicrosoft, providerName, safeForSecret, scrubber, type ManualClient, type Refusal } from './client.ts';
+import { SECRET_ENV, clientAuth, explainRefusal, googleError, isJwt, isMicrosoft, providerName, safeForSecret, secretForms, type ManualClient, type Refusal } from './client.ts';
 import { CLOUD_FIX, cloudFinding, cloudReach, type CloudOptions } from './cloud.ts';
 import { isLoopback, listenForCallback, parsePasted, type LoginOptions } from '../login.ts';
 import { formActionBlocks, policiesOf } from '../consent.ts';
+import { OWN_FIELDS, Secrets, mapStrings } from '../safe.ts';
 import { DOCS, SOURCES, type SourceKey } from './sources.ts';
 import { openSse, type SseStream } from './sse.ts';
 
@@ -66,6 +68,7 @@ export const CAUSES = [
   'unreachable',
   'asleep',
   'url-redirect',
+  'redirect-to-http',
   'cloud-blocked',
   'ua-blocked',
   'bot-challenge',
@@ -159,6 +162,8 @@ export interface CheckOptions {
   cloud?: CloudOptions;
   /** How long a server that accepts the connection may take to wake up (default 45 s, or `timeoutMs` if longer). */
   wakeMs?: number;
+  /** For tests, where every address is this computer's. */
+  network?: Network;
   /** Called with each finding as soon as it is known. A step that comes again replaces it and all after it. */
   onFinding?: (f: Finding) => void;
 }
@@ -182,8 +187,10 @@ interface Ctx {
   clientId?: string;
   clientMode?: 'cimd' | 'dcr' | 'manual';
   client?: ManualClient;
-  /** Takes the client secret out of text. */
-  scrub: (text: string) => string;
+  /** What must not be shown. */
+  secrets: Secrets;
+  /** Names that a server gave and that lead to a private address, seen in the current step. */
+  refused: Map<string, string[]>;
   /** The scope asked for at the authorization endpoint. */
   scope?: string;
   /** What the host uses with this server; `redirectUri` can differ during --login. */
@@ -215,6 +222,8 @@ interface Ctx {
   /** What the sign-in page shows about the way back to the host. */
   wayBack?: Pick<Finding, 'summary' | 'why' | 'fix' | 'sources' | 'docs'>;
   login?: LoginOptions;
+  /** The person was told where the client secret goes. */
+  announced?: boolean;
   cloud?: CloudOptions;
   /** Tokens obtained through a person's sign-in, revoked when the run ends. */
   issued: string[];
@@ -295,7 +304,8 @@ function noteHeaders(c: Ctx, r: HttpResult): void {
 
 function describe(r: HttpResult): string {
   if (!r.ok) return `${r.error?.code}: ${r.error?.message}`;
-  const body = r.text.replace(/\s+/g, ' ').slice(0, 160);
+  const text = r.text.slice(0, 20_000).replace(/\s+/g, ' ');
+  const body = (currentRun.getStore()?.secrets.hide(text) ?? text).slice(0, 160); // hidden before the cut, which could leave half a secret
   return `HTTP ${r.status}${r.contentType ? ` (${r.contentType.split(';')[0]})` : ''}${body ? ` ${body}` : ''}`;
 }
 
@@ -487,6 +497,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
     } catch {
       /* ignore */
     }
+    if (target && u.protocol === 'https:' && target.protocol === 'http:') return leavesHttps(c, step, r.status, target, evidence);
     if (target && target.host !== u.host) {
       const { endpoint, target: there } = await lookAround(c, evidence, target);
       const nothing = there && (isWebPage(there) || [404, 405].includes(there.status) || (there.status >= 300 && there.status < 400));
@@ -555,6 +566,26 @@ async function stepReach(c: Ctx): Promise<Finding> {
     step,
     status: 'pass',
     summary: `Reachable (${u.protocol === 'https:' ? 'TLS valid, ' : ''}HTTP ${r.status} in ${r.ms} ms).`,
+    evidence,
+  };
+}
+
+/** A redirect from https to http. Never followed: the next request could carry a token. */
+function leavesHttps(c: Ctx, step: StepId, status: number, target: URL, evidence: string[]): Finding {
+  const same = target.hostname === c.url.hostname;
+  const secure = new URL(target);
+  secure.protocol = 'https:';
+  return {
+    step,
+    status: 'fail',
+    cause: 'redirect-to-http',
+    summary: `The URL uses https, but redirects (${status}) to an address without it: ${target}.`,
+    why: `Everything sent there, the sign-in token included, could be read on the way. This check did not follow it, and a host should not either.${same ? ' Usually the app sits behind a proxy that takes care of https, and does not know that visitors use https.' : ''}`,
+    fix: same
+      ? `Make the app build https addresses: let the proxy send X-Forwarded-Proto and let the app trust it (uvicorn: --proxy-headers and --forwarded-allow-ips). If the redirect only adds or removes a slash, enter the final address with https: ${secure}`
+      : 'Let the redirect lead to an https address, or enter the https address of the MCP server itself.',
+    hosts: ALL_HOSTS,
+    docs: [DOCS.specAuth],
     evidence,
   };
 }
@@ -1802,14 +1833,26 @@ function redirectUse(c: Ctx): string {
   return `${c.host.short} sends ${shown}, with an ID of its own for each server, because your authorization server does not identify itself in its answers (RFC 9207). This check used a made-up ID. If you allowed the exact address that ${c.host.short} shows for your server, ignore this. Servers published before these IDs keep ${c.host.redirectUris[0]}.`;
 }
 
+/** More than any error page says. The patterns that read it get slow on much more. */
+const MAX_VISIBLE = 50_000;
+
 /** Visible text of an HTML page (tags, scripts and styles removed). */
-function pageText(html: string): string {
-  return html
-    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&[a-z#0-9]+;/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+export function pageText(html: string): string {
+  // By hand, in one pass: with patterns, a page full of "<" takes seconds.
+  const lower = html.toLowerCase();
+  const text: string[] = [];
+  let at = 0;
+  while (at < html.length) {
+    const open = html.indexOf('<', at);
+    if (open === -1) break;
+    text.push(html.slice(at, open), ' ');
+    const hidden = ['script', 'style'].find((t) => lower.startsWith(t, open + 1));
+    const from = hidden ? lower.indexOf(`</${hidden}`, open) : open;
+    const end = from === -1 ? -1 : html.indexOf('>', from);
+    at = end === -1 ? html.length : end + 1;
+  }
+  text.push(html.slice(at));
+  return text.join('').slice(0, MAX_VISIBLE).replace(/&[a-z#0-9]{1,30};/gi, ' ').replace(/\s+/g, ' ').trim();
 }
 
 const REDIRECT_ERROR = /redirect[_ ]?ur[il][^.]{0,80}(invalid|not (allowed|registered|valid|match)|mismatch|unregistered|unknown)|(invalid|unregistered|unknown|mismatch(ed)?|not allowed)[^.]{0,40}redirect[_ ]?ur[il]/i;
@@ -1865,6 +1908,7 @@ async function signIn(c: Ctx, login: LoginOptions): Promise<Finding> {
     }
     const { url, state, shown } = authorizeUrl(c);
     evidence.push(`Sign-in page: ${shown}`);
+    announceSecret(c, login);
     await login.open(url.toString());
     let back: URL | undefined;
     if (listener) back = await listener.wait(login.timeoutMs);
@@ -1906,6 +1950,16 @@ async function signIn(c: Ctx, login: LoginOptions): Promise<Finding> {
   }
 }
 
+/** Would the host send a client secret to the token endpoint? */
+const usesSecret = (c: Ctx): boolean => c.clientMode === 'manual' && clientAuth(c.host, c.as!, c.client!).method !== 'none';
+
+/** The server decides where the client secret goes, so say where before anything is sent. */
+function announceSecret(c: Ctx, login: LoginOptions): void {
+  const endpoint = String(c.as!.token_endpoint);
+  if (usesSecret(c) && URL.canParse(endpoint) && safeForSecret(new URL(endpoint), c.allowLocal)) login.sendsSecretTo?.(new URL(endpoint).origin);
+  c.announced = true;
+}
+
 /** Best effort: do not leave a person's tokens behind. */
 async function revokeIssued(c: Ctx): Promise<void> {
   if (!c.issued.length) return;
@@ -1915,8 +1969,12 @@ async function revokeIssued(c: Ctx): Promise<void> {
     return;
   }
   const endpoint = c.as?.revocation_endpoint;
-  let ok = typeof endpoint === 'string';
-  if (typeof endpoint === 'string') {
+  // Only to a server that is already part of this sign-in.
+  const origin = (u: unknown) => (typeof u === 'string' && URL.canParse(u) ? new URL(u).origin : undefined);
+  const known = typeof endpoint === 'string' && [origin(c.as?.token_endpoint), origin(c.asUrl)].includes(origin(endpoint) ?? '');
+  if (typeof endpoint === 'string' && !known) c.notes.push(`The revocation_endpoint is on another server (${origin(endpoint) ?? endpoint}) than the sign-in, so no token was sent to it.`);
+  let ok = known;
+  if (known) {
     for (const token of c.issued) {
       const r = await request(endpoint, {
         method: 'POST',
@@ -2025,6 +2083,7 @@ function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Fin
     return { step, status: 'fail', cause: 'authorize-error', summary: 'The authorization response did not return the state parameter unchanged.', hosts: ALL_HOSTS, docs: [DOCS.specAuth], evidence };
   }
   c.code = back.searchParams.get('code') ?? undefined;
+  c.secrets.add(c.code, '<code>', (c.code?.length ?? 0) >= 8);
   if (!c.code) return { step, status: 'fail', cause: 'authorize-error', summary: 'Redirected back without a code.', hosts: ALL_HOSTS, evidence };
   return { step, status: 'pass', summary: 'Authorization endpoint returned a code without a sign-in page (auto-consent test server).', evidence };
 }
@@ -2052,7 +2111,7 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
-  const visible = /html/i.test(r.contentType) ? pageText(r.text) : r.text;
+  const visible = /html/i.test(r.contentType) ? pageText(r.text) : r.text.slice(0, MAX_VISIBLE);
   if (c.clientMode === 'manual') {
     // Entra writes its error into a script on the page. An unknown client ID has no callback to be sent back to.
     const error = tryJson(r.text)?.error;
@@ -2143,10 +2202,9 @@ async function tokenRequest(c: Ctx, params: Record<string, string>, hostTimeoutM
     timeoutMs: Math.max(c.timeoutMs, hostTimeoutMs), // never give up before the host does
   });
   const j = tryJson(r.text);
-  // Some servers repeat the request. Scrubbed before anything is cut short, which could leave half a secret behind.
-  const scrub = (t: string) => ['code', 'code_verifier', 'refresh_token'].reduce((s, k) => (params[k] ? s.replaceAll(params[k], `<${k}>`) : s), c.scrub(t));
-  for (const k of ['error', 'error_description', 'error_uri']) if (typeof j?.[k] === 'string') j[k] = scrub(j[k]);
-  return { r: { ...r, text: scrub(r.text) }, j };
+  // Some servers repeat the request. Hidden before anything is cut short, which could leave half a secret behind.
+  for (const k of ['error', 'error_description', 'error_uri']) if (typeof j?.[k] === 'string') j[k] = c.secrets.hide(j[k]);
+  return { r: { ...r, text: c.secrets.hide(r.text) }, j };
 }
 
 function keepForRevocation(c: Ctx, tokens: Record<string, unknown>): void {
@@ -2168,9 +2226,19 @@ async function stepToken(c: Ctx): Promise<Finding> {
     };
   }
   const endpoint = new URL(String(c.as!.token_endpoint));
-  if (c.clientMode === 'manual' && c.client?.secret && !safeForSecret(endpoint, c.allowLocal)) {
-    return { step, status: 'fail', cause: 'server-metadata', summary: `The token endpoint ${endpoint} does not use https, so the client secret was not sent to it.`, fix: 'Serve the token endpoint over https.', hosts: ALL_HOSTS, docs: [DOCS.specAuth] };
+  if (!safeForSecret(endpoint, c.allowLocal)) {
+    return { step, status: 'fail', cause: 'server-metadata', summary: `The token endpoint ${endpoint} does not use https, so ${usesSecret(c) ? 'the client secret' : 'the code from the sign-in'} was not sent to it.`, fix: 'Serve the token endpoint over https, and name that address in token_endpoint.', hosts: ALL_HOSTS, docs: [DOCS.specAuth] };
   }
+  if (usesSecret(c) && !c.login) {
+    return {
+      step,
+      status: 'stop',
+      summary: 'Your sign-in server gave out a code without a sign-in page. The next request carries your client secret, and that is sent only with --login.',
+      why: `It would go to ${endpoint.origin}, the token endpoint your server names.`,
+      fix: 'If that is your sign-in server, run again with --login.',
+    };
+  }
+  if (c.login && !c.announced) announceSecret(c, c.login);
   const { r, j } = await tokenRequest(c, {
     grant_type: 'authorization_code',
     code: c.code!,
@@ -2522,7 +2590,7 @@ function typedClientNotes(c: Ctx, findings: Finding[]): void {
   const last = findings.at(-1)!;
   if (last.step === 'redirect' && last.status === 'stop') return;
   c.notes.push(`This tested the client ID you gave here. What is saved in ${short} cannot be seen, so compare the client ID and the secret there.`);
-  if (last.step === 'authorize' && last.status === 'stop') {
+  if ((last.step === 'authorize' || last.step === 'token') && last.status === 'stop') {
     c.notes.push('A wrong secret shows only after sign-in, and with some sign-in servers (GitHub, for example) a wrong client ID too.');
   } else if (findings.some((f) => f.step === 'token') && last.cause !== 'server-metadata') {
     const { method } = clientAuth(c.host, c.as!, c.client!);
@@ -2533,9 +2601,56 @@ function typedClientNotes(c: Ctx, findings: Finding[]): void {
 
 // ---------------------------------------------------------------- runner
 
+/** Our own words, which must stay readable even if a server's token looks like them. */
+const OWN_WORDS = 'access_token refresh_token authorization_code code_verifier client_secret client_id grant_type Authorization Bearer initialize https://';
+
+/**
+ * Everything a check says leaves through here: findings as they come, and the
+ * report. So this is the one place that takes secrets and control characters out.
+ */
 export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise<Report> {
-  const host = HOSTS[opts.host ?? 'claude'];
+  const { client, onFinding, allowLocal = false, timeoutMs = 10_000 } = opts;
   const entered = rawUrl.trim();
+  const secrets = new Secrets([entered, client?.id, client?.redirectUri, OWN_WORDS].join(' '));
+  for (const form of secretForms(client)) secrets.add(form, '<client secret>');
+  const refused = new Map<string, string[]>();
+  const guardFor = allowLocal ? async () => undefined : networkRules(new URL(entered), { ...opts.network, waitMs: timeoutMs, refused: (host, addresses) => refused.set(host, addresses) });
+  const show = <T>(v: T): T => mapStrings(v, (s) => secrets.show(s), OWN_FIELDS);
+  const inner = { ...opts, onFinding: onFinding && ((f: Finding) => onFinding(show(f))) };
+  return currentRun.run({ secrets, allowLocal, guardFor }, async () => show(await check(entered, inner, secrets, refused)));
+}
+
+/** A step failed because this check does not connect to a private address that the server named. */
+function namedPrivate(c: Ctx, f: Finding): Finding {
+  const [name, addresses] = [...c.refused][0];
+  const { short, hosted } = c.host;
+  const where = `${name}, which your server names, leads to a private address (${addresses.join(', ')})`;
+  const again = `If this is your own network and you trust the server, run again with --allow-local.`;
+  if (hosted) {
+    return {
+      ...f,
+      cause: 'dns',
+      address: name,
+      summary: `${where}. ${short} cannot reach it.`,
+      why: `${short} connects over the public internet. This check did not connect to it either, because a server must not decide what this computer talks to in its own network.`,
+      fix: `Name an address that is public. If ${name} is public elsewhere and private only in your network, check what public DNS returns. ${again}`,
+      hosts: HOSTED,
+      sources: undefined,
+      docs: [DOCS.claudeTroubleshooting],
+    };
+  }
+  return {
+    step: f.step,
+    status: 'stop',
+    summary: `${where}, so this check did not connect to it, and the steps from here on were not tested.`,
+    why: 'A public server must not decide what this computer talks to in its own network.',
+    fix: again,
+    evidence: f.evidence,
+  };
+}
+
+async function check(entered: string, opts: CheckOptions, secrets: Secrets, refused: Map<string, string[]>): Promise<Report> {
+  const host = HOSTS[opts.host ?? 'claude'];
   const url = new URL(entered);
   const c: Ctx = {
     url,
@@ -2548,7 +2663,8 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     noRegister: opts.noRegister ?? false,
     login: opts.login,
     client: opts.client,
-    scrub: scrubber(opts.client),
+    secrets,
+    refused,
     cloud: opts.cloud,
     wakeMs: opts.wakeMs ?? Math.max(45_000, opts.timeoutMs ?? 0),
     retries: 3,
@@ -2558,11 +2674,9 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     notes: [],
   };
   const findings: Finding[] = [];
-  // Whatever a server sends back, the client secret goes no further than here.
-  const clean = (f: Finding): Finding => ({ ...f, summary: c.scrub(f.summary), why: f.why && c.scrub(f.why), fix: f.fix && c.scrub(f.fix), evidence: f.evidence?.map(c.scrub) });
   const add = (f: Finding) => {
-    findings.push(clean(f));
-    opts.onFinding?.(findings.at(-1)!);
+    findings.push(f);
+    opts.onFinding?.(f);
   };
   const authSteps = new Set<StepId>(['auth.challenge', 'auth.resource', 'auth.server', 'register', 'redirect', 'authorize', 'token', 'refresh']);
   const steps: [StepId, (c: Ctx) => Promise<Finding>][] = [
@@ -2600,8 +2714,11 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
       break;
     }
     let f: Finding;
+    refused.clear();
     try {
       f = await fn(c);
+      // At the first step the entered address itself is what fails.
+      if (f.status === 'fail' && id !== 'reach' && refused.size) f = namedPrivate(c, f);
     } catch (e) {
       f = { step: id, status: 'fail', summary: `Internal error in this check: ${(e as Error).message}` };
     }
@@ -2632,5 +2749,5 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
   await revokeIssued(c);
   if (c.flaky.length) c.notes.push(`Some requests worked only the second time: ${c.flaky.join(', ')}. The result uses the second answer. If this happens often, ${host.short} will sometimes fail to connect.`);
   if (c.clientMode === 'manual') typedClientNotes(c, findings);
-  return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes.map(c.scrub), facts: { headers: c.headers, issuer: typeof c.as?.issuer === 'string' ? c.as.issuer : undefined, redirectUri: c.callback?.shown } };
+  return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes, facts: { headers: c.headers, issuer: typeof c.as?.issuer === 'string' ? c.as.issuer : undefined, redirectUri: c.callback?.shown } };
 }
