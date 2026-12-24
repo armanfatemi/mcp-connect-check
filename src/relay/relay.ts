@@ -527,6 +527,13 @@ export async function startRelay(o: RelayOptions): Promise<Relay> {
       const content: Readable = decoder ? pipeline(r, decoder, () => {}) : r;
       const readable = !h['content-encoding'];
       content.on('error', guarded((e) => {
+        if (decoder && received === 0 && r.complete) {
+          // Nothing was compressed, because there is no body: that is fine, whatever the header says.
+          if (kind === 'mcp' && rpcId !== undefined && rpcId !== null && entry.status === 200) entry.noReply = true;
+          finish();
+          if (!res.headersSent) res.writeHead(entry.status, h);
+          return void res.end();
+        }
         if (decoder && !['ECONNRESET', 'ERR_STREAM_PREMATURE_CLOSE'].includes(codeOf(e))) return spoiled(`its Content-Encoding is ${encoding}, but its body is not valid ${encoding}`);
         if (received < announced) entry.fault ??= `its Content-Length is ${announced} bytes, but only ${received} came`;
         finish('server');

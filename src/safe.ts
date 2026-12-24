@@ -54,6 +54,12 @@ function decode(text: string): { bytes: string; from: number[]; to: number[] } {
   return { bytes: out.join(''), from, to };
 }
 
+/** Three words or more, most of them ordinary. A random value with a few "+" in it, which can mean spaces, is not that. */
+function isSentence(value: string): boolean {
+  const words = decode(value.slice(0, 5000)).bytes.split(/\s+/).filter(Boolean);
+  return words.length > 2 && words.filter((w) => /^\W*[A-Za-z]?[a-z]+\W*$/.test(w)).length > words.length / 2;
+}
+
 /**
  * Takes secrets out of text: in any of the forms above, and also when only a
  * piece is left because something cut the text short.
@@ -118,11 +124,11 @@ export class Secrets {
   /** Remember what a request sent. */
   sent(headers: Record<string, string> = {}, body = ''): void {
     const [, scheme, value] = /^(\S+)\s+(.+)$/.exec(headers.authorization ?? '') ?? [];
-    this.#learn(value, scheme?.toLowerCase() === 'basic' ? '<client secret>' : '<access_token>');
-    this.#learn(headers['mcp-session-id'], '<session ID>');
+    this.learn(value, scheme?.toLowerCase() === 'basic' ? '<client secret>' : '<access_token>');
+    this.learn(headers['mcp-session-id'], '<session ID>');
     if (!headers['content-type']?.includes('x-www-form-urlencoded')) return;
     const form = new URLSearchParams(body);
-    for (const k of SECRET_FIELDS) this.#learn(form.get(k), k === 'client_secret' ? '<client secret>' : `<${k}>`);
+    for (const k of SECRET_FIELDS) this.learn(form.get(k), k === 'client_secret' ? '<client secret>' : `<${k}>`);
   }
 
   /** Remember what an answer gave out. */
@@ -131,7 +137,7 @@ export class Secrets {
       if (!value || this.#received.values >= MAX_RECEIVED.values || this.#received.chars + value.length > MAX_RECEIVED.chars) return;
       this.#received.values++;
       this.#received.chars += value.length;
-      this.#learn(value, shownAs);
+      this.learn(value, shownAs);
     };
     learn(headers.get('mcp-session-id'), '<session ID>');
     learn(/[?&]code=([^&#]+)/.exec(headers.get('location') ?? '')?.[1], '<code>');
@@ -140,9 +146,13 @@ export class Secrets {
     for (const m of body.matchAll(/"(access_token|refresh_token|id_token|client_secret|registration_access_token)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) learn(m[2], `<${m[1]}>`);
   }
 
-  /** The server chooses these. Very short ones are no secret, and hiding them would garble the text. */
-  #learn(value: string | undefined | null, shownAs: string): void {
-    if (value && value.length >= PIECE) this.add(value, shownAs);
+  /**
+   * The server chooses these. Very short ones are no secret, and hiding them
+   * would garble the text. Nor is a sentence a secret: a server could blank
+   * out ours by giving them out as a token.
+   */
+  learn(value: string | undefined | null, shownAs: string): void {
+    if (value && value.length >= PIECE && !isSentence(value)) this.add(value, shownAs);
   }
 }
 

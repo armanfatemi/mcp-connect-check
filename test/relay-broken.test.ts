@@ -265,3 +265,15 @@ test('the recording survives a relay that is killed, and Ctrl+C writes the final
     s.close();
   }
 });
+
+test('an answer without a body is passed on, even if it is marked as compressed', async () => {
+  for (const [path, head] of [['/mcp', 'HTTP/1.1 202 Accepted\r\n'], ['/authorize', `HTTP/1.1 200 OK\r\n${HTML}`]]) {
+    for (const length of ['Content-Length: 0\r\n\r\n', 'Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n']) {
+      await raw((s) => void s.write(`${head}Content-Encoding: gzip\r\n${length}`), async (relay) => {
+        const r = await send(new URL(path, relay.url).href);
+        assert.deepEqual([r.status, r.body.length, r.error], [path === '/mcp' ? 202 : 200, 0, undefined]);
+        assert.equal(relay.entries[0].fault, undefined);
+      });
+    }
+  }
+});

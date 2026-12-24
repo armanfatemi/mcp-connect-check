@@ -548,3 +548,24 @@ test('a server cannot fill the list of secrets, and what was sent is still hidde
   for (let n = 0; n < 50; n++) assert.equal(secrets.hide('wrong audience: REAL-ACCESS-TOKEN'), 'wrong audience: <access_token>');
   assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
 });
+
+test('a server cannot blank out our words by giving them out as a token', () => {
+  const ours = 'Serve the token endpoint over https, and name that address in token_endpoint.';
+  for (const token of [ours, ours.replaceAll(' ', '+'), encodeURIComponent(ours), ours.replaceAll(' ', '\\u0020')]) {
+    const secrets = new Secrets();
+    secrets.received(new Headers(), `{"access_token":"${token}"}`);
+    assert.equal(secrets.hide(ours), ours);
+  }
+  for (let i = 0; i < 2000; i++) {
+    const real = randomBytes(24).toString('base64');
+    const secrets = new Secrets();
+    secrets.received(new Headers(), `{"access_token":"${real}"}`);
+    assert.equal(secrets.hide(`got ${real}`), 'got <access_token>');
+  }
+});
+
+test('a short code from the server leaves the report readable', () => {
+  const secrets = new Secrets();
+  for (const code of ['e', ' ', 'code']) secrets.learn(code, '<code>');
+  assert.equal(secrets.hide('the same redirect_uri and code_verifier'), 'the same redirect_uri and code_verifier');
+});

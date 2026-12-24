@@ -147,6 +147,13 @@ You do not have to support `server/discover`. Any quick error is fine, such as
 the HTTP 400 of the older SDKs. Not answering at all is a warning, because
 the host waits for it on every connection.
 
+### Behind a company proxy
+
+If your computer reaches the internet only through a proxy, set
+`HTTPS_PROXY=http://proxy.example:8080` and `NODE_USE_ENV_PROXY=1` before you
+run the check. This needs Node 22.21 or later, or 24.5 or later. Your computer
+still has to be able to look up the server's name itself.
+
 ### The right address
 
 When the address answers with a web page, 404, 405 or a redirect that hosts

@@ -2083,7 +2083,7 @@ function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Fin
     return { step, status: 'fail', cause: 'authorize-error', summary: 'The authorization response did not return the state parameter unchanged.', hosts: ALL_HOSTS, docs: [DOCS.specAuth], evidence };
   }
   c.code = back.searchParams.get('code') ?? undefined;
-  c.secrets.add(c.code, '<code>', (c.code?.length ?? 0) >= 8);
+  c.secrets.learn(c.code, '<code>');
   if (!c.code) return { step, status: 'fail', cause: 'authorize-error', summary: 'Redirected back without a code.', hosts: ALL_HOSTS, evidence };
   return { step, status: 'pass', summary: 'Authorization endpoint returned a code without a sign-in page (auto-consent test server).', evidence };
 }
@@ -2227,7 +2227,7 @@ async function stepToken(c: Ctx): Promise<Finding> {
   }
   const endpoint = new URL(String(c.as!.token_endpoint));
   if (!safeForSecret(endpoint, c.allowLocal)) {
-    return { step, status: 'fail', cause: 'server-metadata', summary: `The token endpoint ${endpoint} does not use https, so ${usesSecret(c) ? 'the client secret' : 'the code from the sign-in'} was not sent to it.`, fix: 'Serve the token endpoint over https, and name that address in token_endpoint.', hosts: ALL_HOSTS, docs: [DOCS.specAuth] };
+    return { step, status: 'fail', cause: 'server-metadata', summary: `The token endpoint ${endpoint} does not use https, so ${usesSecret(c) ? 'the client secret' : 'the code from the sign-in'} was not sent to it.`, fix: 'Serve the token endpoint over https, and name that address in token_endpoint. If this is your own network, run again with --allow-local.', hosts: ALL_HOSTS, docs: [DOCS.specAuth] };
   }
   if (usesSecret(c) && !c.login) {
     return {
