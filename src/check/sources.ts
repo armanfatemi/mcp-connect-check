@@ -25,6 +25,11 @@ export const SOURCES = {
     '"Couldn\'t reach the MCP server" with no request in the log. One affected server refused 10 of 10 Google Cloud regions and accepted 10 of 10 Amazon ones.',
     '2026-12-23',
   ),
+  botChallenge: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1442',
+    'Claude cannot connect although the handshake works from PowerShell. Checked on 2026-12-23, the server answered initialize with HTTP 200 and a LiteSpeed CAPTCHA page, to AWS, Hetzner and Google Cloud too. The reporter has not confirmed the cause.',
+    '2026-12-23',
+  ),
   wafMozilla: S(
     'https://github.com/anthropics/claude-ai-mcp/issues/1244',
     '"Couldn\'t check the server"; edge returns 403 to a bare Mozilla/5.0 user agent (later ruled out as that reporter\'s cause).',

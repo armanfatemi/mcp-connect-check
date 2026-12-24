@@ -215,3 +215,16 @@ export function looksBlocked(r: HttpResult): boolean {
   if (r.status === 503 && /cf-chl|captcha|challenge/i.test(r.text)) return true;
   return false;
 }
+
+export type ChallengeVendor = 'litespeed' | 'cloudflare' | 'aws' | 'other';
+
+/** Which bot check answered in place of the server, if one did. It can come with any status, 200 included. */
+export function botChallenge(r: HttpResult): ChallengeVendor | undefined {
+  if (!r.ok) return undefined;
+  if (r.headers.get('cf-mitigated') === 'challenge') return 'cloudflare';
+  if (/^(challenge|captcha)$/i.test(r.headers.get('x-amzn-waf-action') ?? '')) return 'aws';
+  if (!r.contentType.includes('text/html')) return undefined;
+  if (/\/\.lsrecap\/|lsrecaptcha-form/.test(r.text)) return 'litespeed';
+  const title = /<title[^>]*>([^<]*)/i.exec(r.text)?.[1] ?? '';
+  return /captcha|(bot|human) verification|security checkpoint|not a (ro)?bot|you('re| are)? (a )?human/i.test(title) ? 'other' : undefined;
+}

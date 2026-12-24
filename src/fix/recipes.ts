@@ -39,6 +39,7 @@ const DOC = {
   awsScope: 'https://docs.aws.amazon.com/waf/latest/developerguide/waf-ai-security-example-scope-down.html',
   vercel: 'https://vercel.com/docs/vercel-firewall/vercel-waf/managed-rulesets',
   vercelProtection: 'https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection',
+  litespeed: 'https://docs.litespeedtech.com/lsws/cp/cpanel/recaptcha/',
   nginx: 'https://nginx.org/en/docs/http/ngx_http_proxy_module.html',
   ts2: 'https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/authorization.md',
   ts2Legacy: 'https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/legacy-clients.md',
@@ -134,6 +135,24 @@ function firewall(i: RecipeInput, v: Vars): Recipe[] {
         },
       ];
   }
+}
+
+function botCheck(i: RecipeInput, v: Vars): Recipe[] {
+  const vendor = i.finding.challenge;
+  if (vendor !== 'litespeed') return firewall(vendor === 'cloudflare' || vendor === 'aws' ? { ...i, stack: { ...i.stack, edge: vendor } } : i, v);
+  const base = v.path.slice(1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return [
+    {
+      title: 'LiteSpeed: turn the CAPTCHA off for the MCP paths',
+      steps: [
+        "Put the rules below at the top of the site's .htaccess, above the WordPress block if there is one.",
+        `If the CAPTCHA still appears, it is triggered before these rules run. Then only your hosting provider can change it: ask them to turn LiteSpeed CAPTCHA protection off for ${v.host} (LsRecaptcha 0 in the virtual host)${v.ranges ? `, or to exempt ${v.ranges.join(' and ')}` : ''}.`,
+        'Test from a network that has not visited the site. An address that passed the CAPTCHA is let through for a while.',
+      ],
+      code: `<IfModule LiteSpeed>\nRewriteEngine On\nRewriteRule ^${base || '$'} - [E=verifycaptcha:off]\nRewriteRule ^\\.well-known/ - [E=verifycaptcha:off]\n</IfModule>`,
+      docs: [DOC.litespeed],
+    },
+  ];
 }
 
 // ---------------------------------------------------------------- SDK settings
@@ -290,6 +309,7 @@ export function recipesFor(i: RecipeInput): Recipe[] {
   const viaNginx = i.stack.edge === 'nginx' ? [nginx(v)] : [];
   const by: Partial<Record<Cause, () => Recipe[]>> = {
     'ua-blocked': () => firewall(i, v),
+    'bot-challenge': () => botCheck(i, v),
     blocked: () => firewall(i, v),
     'blocked-after-sign-in': () => firewall(i, v),
     'cloud-blocked': () => [cloudMessage(v)],

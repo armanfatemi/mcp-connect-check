@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { cloudFinding } from '../src/check/cloud.ts';
+import { runCheck } from '../src/check/run.ts';
+import { likelySide } from '../src/share.ts';
 
 type Outcome = 'ok' | 'fail' | 'offline';
 
@@ -72,4 +74,63 @@ test('only the hostname is sent, never the path or query', async () => {
   const { sent } = await run(['ok'], ['ok']);
   assert.equal(sent[0].target, 'example.com');
   assert.ok(!/secret-key|token/.test(JSON.stringify(sent)));
+});
+
+/** Check a server that gives this computer no answer, with the cloud probes' outcome set. */
+async function unreachable(google: Outcome[], others: Outcome[], o: { rootAnswers?: boolean; status?: number; host?: 'claude' | 'chatgpt' } = {}) {
+  const g = await globalping(google, others, o.status);
+  // Hangs on POST; answers or drops everything else.
+  const server = http.createServer((req, res) => {
+    if (req.method === 'POST') return;
+    if (o.rootAnswers) res.end();
+    else req.socket.destroy();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  try {
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+    const report = await runCheck(url, { host: o.host, allowLocal: true, timeoutMs: 300, cloud: { apiBase: g.base, pollMs: 5, timeoutMs: 1000 } });
+    assert.equal(report.failedStep, 'reach');
+    assert.equal(report.findings.length, 1);
+    assert.equal(likelySide(report).side, 'network');
+    return { f: report.findings[0], sent: g.sent };
+  } finally {
+    g.close();
+    server.closeAllConnections();
+    server.close();
+  }
+}
+
+test('no answer here, but Google Cloud gets one: the block is on this side', async () => {
+  const { f } = await unreachable(['ok', 'ok'], ['ok']);
+  assert.match(f.summary, /does not answer this computer, but does answer Google Cloud.*2 of 2/);
+  assert.match(f.fix!, /another network/);
+});
+
+test('no answer here or from any cloud: the server is down for everyone', async () => {
+  const { f } = await unreachable(['fail', 'fail'], ['fail']);
+  assert.match(f.summary, /No cloud network gets an answer either \(0 of 3 probes\)/);
+  assert.match(f.fix!, /running/);
+});
+
+test('no answer here and only some clouds get one: a filter by address', async () => {
+  for (const google of [['fail', 'fail'], ['ok', 'fail']] as Outcome[][]) {
+    const { f } = await unreachable(google, ['ok']);
+    assert.match(f.summary, /some networks only/);
+    assert.match(f.fix!, /160\.79\.104\.0\/21/);
+  }
+});
+
+test('a server that answers at / but hangs on the MCP path is not called a block', async () => {
+  const { f } = await unreachable(['ok', 'ok'], ['ok'], { rootAnswers: true });
+  assert.match(f.summary, /answers at \/, but not a POST to \/mcp/);
+});
+
+test('when the cloud test cannot run, the plain finding stands and says so', async () => {
+  const { f } = await unreachable([], [], { status: 429 });
+  assert.match(f.summary, /^No HTTP response/);
+  assert.match(f.evidence!.join(' '), /Not tested from other networks/);
+});
+
+test('an unreachable server is tested from the cloud for Claude only', async () => {
+  assert.equal((await unreachable(['ok'], ['ok'], { host: 'chatgpt' })).sent.length, 0);
 });

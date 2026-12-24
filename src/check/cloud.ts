@@ -19,10 +19,18 @@ interface Row {
 
 const NOT_ANTHROPIC = "Probes run in the same cloud as Claude, not from Claude's own addresses, so a rule for those exact addresses would not show here.";
 
-export async function cloudFinding(url: URL, o: CloudOptions = {}): Promise<Finding> {
-  const step = 'network' as const;
+export const CLOUD_FIX = `Ask your hosting provider whether it filters Google Cloud (AS396982), and have it allow Anthropic's ranges ${ANTHROPIC_EGRESS}. Check the host firewall and any DDoS protection too.`;
+
+interface Count {
+  ok: number;
+  all: number;
+}
+export type CloudReach = { google: Count; rest: Count; evidence: string[] } | { skipped: string };
+
+/** How many probes get any HTTP answer, on Google Cloud and on other clouds. */
+export async function cloudReach(url: URL, o: CloudOptions = {}): Promise<CloudReach> {
   const api = `${o.apiBase ?? 'https://api.globalping.io'}/v1/measurements`;
-  const skip = (why: string): Finding => ({ step, status: 'skip', summary: `Not tested from other networks: ${why}.` });
+  const skip = (skipped: string) => ({ skipped });
   let rows: Row[];
   try {
     const res = await fetch(api, {
@@ -70,10 +78,17 @@ export async function cloudFinding(url: URL, o: CloudOptions = {}): Promise<Find
   const rest = count(false);
   const evidence = [`Connected from Google Cloud: ${g.ok} of ${g.all}. From other clouds: ${rest.ok} of ${rest.all}. (Globalping, HEAD / on ${url.hostname})`, NOT_ANTHROPIC];
   if (g.all === 0) return skip('no Google Cloud probe was available');
+  return { google: g, rest, evidence };
+}
+
+export async function cloudFinding(url: URL, o: CloudOptions = {}): Promise<Finding> {
+  const step = 'network' as const;
+  const reach = await cloudReach(url, o);
+  if ('skipped' in reach) return { step, status: 'skip', summary: `Not tested from other networks: ${reach.skipped}.` };
+  const { google: g, rest, evidence } = reach;
   if (g.ok === g.all) return { step, status: 'pass', summary: `Reachable from Google Cloud, the network Claude connects from (${g.ok} of ${g.all} probes).`, evidence };
 
-  const fix = `Ask your hosting provider whether it filters Google Cloud (AS396982), and have it allow Anthropic's ranges ${ANTHROPIC_EGRESS}. Check the host firewall and any DDoS protection too.`;
-  const common = { step, cause: 'cloud-blocked' as const, hosts: ['claude' as const], sources: [SOURCES.cloudBlocked.url], docs: [DOCS.claudeIps], inferred: true, evidence, fix };
+  const common = { step, cause: 'cloud-blocked' as const, hosts: ['claude' as const], sources: [SOURCES.cloudBlocked.url], docs: [DOCS.claudeIps], inferred: true, evidence, fix: CLOUD_FIX };
   if (g.ok > 0) {
     return { ...common, status: 'warn', summary: `Only ${g.ok} of ${g.all} Google Cloud probes could connect. Claude connects from that network, so it may fail some of the time.` };
   }

@@ -8,6 +8,7 @@ import {
   BROWSER_UA,
   MCP_POST_HEADERS,
   NEUTRAL_UA,
+  botChallenge,
   initializeBody,
   looksBlocked,
   parseSse,
@@ -15,9 +16,10 @@ import {
   request,
   rpcFromResponse,
   tryJson,
+  type ChallengeVendor,
   type HttpResult,
 } from './http.ts';
-import { cloudFinding, type CloudOptions } from './cloud.ts';
+import { CLOUD_FIX, cloudFinding, cloudReach, type CloudOptions } from './cloud.ts';
 import { isLoopback, listenForCallback, parsePasted, type LoginOptions } from '../login.ts';
 import { DOCS, SOURCES, type SourceKey } from './sources.ts';
 
@@ -49,6 +51,7 @@ export const CAUSES = [
   'url-redirect',
   'cloud-blocked',
   'ua-blocked',
+  'bot-challenge',
   'host-check',
   'modern-only',
   'initialize-error',
@@ -85,6 +88,8 @@ export interface Finding {
   status: Status;
   /** Set on failures, and on warnings that have a recipe. */
   cause?: Cause;
+  /** Whose bot check answered, for cause 'bot-challenge'. */
+  challenge?: ChallengeVendor;
   summary: string;
   why?: string;
   fix?: string;
@@ -197,6 +202,25 @@ function describe(r: HttpResult): string {
   return `HTTP ${r.status}${r.contentType ? ` (${r.contentType.split(';')[0]})` : ''}${body ? ` ${body}` : ''}`;
 }
 
+const CHALLENGE_NAME: Record<ChallengeVendor, string> = { litespeed: "LiteSpeed's CAPTCHA", cloudflare: 'a Cloudflare challenge', aws: 'an AWS WAF challenge', other: 'a bot check' };
+
+/** The answer was a page asking the visitor to prove they are human. */
+function challenged(c: Ctx, step: StepId, what: string, r: HttpResult, vendor: ChallengeVendor, evidence: string[]): Finding {
+  return {
+    step,
+    status: 'fail',
+    cause: 'bot-challenge',
+    challenge: vendor,
+    summary: `${what} is answered with ${CHALLENGE_NAME[vendor]} (HTTP ${r.status}), not by your server.`,
+    why: `${c.host.short} is a program and cannot pass a bot check. The request stops there, so your app logs show nothing. A visitor who passes is often let through for a while, so your own tests can work from an address where a browser passed.`,
+    fix: `Turn the bot check off for your MCP path and /.well-known/${c.host.id === 'claude' ? `, or exempt Anthropic's ranges ${ANTHROPIC_EGRESS}` : ''}.`,
+    hosts: ALL_HOSTS,
+    sources: src('botChallenge'),
+    docs: [DOCS.claudeTroubleshooting],
+    evidence,
+  };
+}
+
 // ---------------------------------------------------------------- steps
 
 async function stepReach(c: Ctx): Promise<Finding> {
@@ -294,7 +318,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
   if (!r.ok) {
     const code = r.error?.code ?? '';
     const tls = /CERT|SSL|TLS|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/i.test(code + (r.error?.message ?? ''));
-    return {
+    const finding: Finding = {
       step,
       status: 'fail',
       cause: tls ? 'tls' : 'unreachable',
@@ -309,6 +333,7 @@ async function stepReach(c: Ctx): Promise<Finding> {
       docs: [DOCS.claudeTroubleshooting],
       evidence: [...evidence, describe(r)],
     };
+    return tls || !c.cloud || c.host.id !== 'claude' ? finding : compareWithCloud(c, finding);
   }
   evidence.push(`POST ${u.pathname}: ${describe(r)}`);
   noteHeaders(c, r);
@@ -367,6 +392,48 @@ async function stepReach(c: Ctx): Promise<Finding> {
   };
 }
 
+/** No answer here: ask the cloud networks too, to tell a dead server from a block on this computer. */
+async function compareWithCloud(c: Ctx, f: Finding): Promise<Finding> {
+  const [cloud, root] = await Promise.all([
+    cloudReach(c.url, c.cloud),
+    request(new URL('/', c.url).toString(), { method: 'HEAD', timeoutMs: c.timeoutMs }),
+  ]);
+  if ('skipped' in cloud) return { ...f, evidence: [...f.evidence!, `Not tested from other networks: ${cloud.skipped}.`] };
+  const { google: g, rest, evidence: seen } = cloud;
+  const evidence = [...f.evidence!, `HEAD / from here: ${describe(root)}`, ...seen];
+  const answered = g.ok + rest.ok;
+  if (answered === 0) {
+    return { ...f, evidence, summary: `${f.summary} No cloud network gets an answer either (0 of ${g.all + rest.all} probes).`, why: 'The server looks down, or closed to everyone. No host can connect.' };
+  }
+  if (root.ok) {
+    return {
+      ...f,
+      evidence,
+      summary: `The server answers at /, but not a POST to ${c.url.pathname}: ${f.evidence!.at(-1)}.`,
+      why: 'The web server is up, but the MCP endpoint does not answer. Usually the app behind the proxy is stopped, stuck or not reachable from it.',
+      fix: 'Check that the MCP app is running, that the proxy sends this path to it, and what the proxy\'s error log says.',
+    };
+  }
+  if (g.ok === g.all) {
+    return {
+      ...f,
+      evidence,
+      summary: `The server does not answer this computer, but does answer Google Cloud, the network Claude connects from (${g.ok} of ${g.all} probes).`,
+      why: 'The server is up, so something between this computer and it blocks the connection. Claude may well be able to connect. The other steps cannot be tested from here.',
+      fix: 'Run this check from another network. If the server has a firewall, see whether it blocked your address, for example after many requests.',
+    };
+  }
+  return {
+    ...f,
+    evidence,
+    summary: `The server answers some networks only: not this computer, ${g.ok} of ${g.all} Google Cloud probes, ${rest.ok} of ${rest.all} from other clouds.`,
+    why: 'A firewall that filters by address, or an overloaded server, looks like this. Claude connects from Google Cloud, so it may fail too.',
+    fix: CLOUD_FIX,
+    sources: src('cloudBlocked'),
+    docs: [DOCS.claudeIps],
+  };
+}
+
 async function stepNetwork(c: Ctx): Promise<Finding> {
   if (c.host.id === 'claude') return cloudFinding(c.url, c.cloud);
   return { step: 'network', status: 'skip', summary: `Only tested for Claude: ${c.host.hosted ? `the network ${c.host.short} connects from is not known` : `${c.host.short} connects from your own machine`}.` };
@@ -408,6 +475,8 @@ async function stepFirewall(c: Ctx): Promise<Finding> {
     evidence.push(`${t.label} as "${NEUTRAL_UA}": ${describe(neutral)}`);
     evidence.push(`${t.label} as "${t.ua}": ${describe(host)}`);
     noteHeaders(c, host);
+    const vendor = botChallenge(host);
+    if (vendor) return challenged(c, step, t.label, host, vendor, evidence);
     const differs = neutral.ok && host.ok && neutral.status !== host.status;
     if ((looksBlocked(host) && !looksBlocked(neutral)) || (differs && host.status >= 400 && neutral.status < 500 && host.status !== 401)) {
       return {
@@ -445,6 +514,8 @@ async function stepTransport(c: Ctx): Promise<Finding> {
     rpcId: id,
   });
   const evidence = [`POST initialize (${c.host.protocolVersion}): ${describe(r)}`];
+  const vendor = botChallenge(r);
+  if (vendor) return challenged(c, step, 'POST initialize', r, vendor, evidence);
   if (r.status === 401) {
     c.authRequired = true;
     c.wwwAuth = parseWwwAuthenticate(r.headers.get('www-authenticate'));
@@ -721,6 +792,8 @@ async function stepResource(c: Ctx): Promise<Finding> {
 async function getJson(c: Ctx, u: string, step: StepId = 'auth.server'): Promise<{ r: HttpResult; j?: Record<string, unknown>; blocked?: Finding }> {
   const opts = { headers: { accept: 'application/json' }, timeoutMs: c.timeoutMs };
   const r = await request(u, { ...opts, userAgent: c.host.oauthUserAgent });
+  const vendor = botChallenge(r);
+  if (vendor) return { r, blocked: challenged(c, step, `GET ${u}`, r, vendor, [`GET ${u}: ${describe(r)}`]) };
   const j = r.status === 200 ? tryJson(r.text) : undefined;
   if (!j && c.host.oauthUserAgent && looksBlocked(r)) {
     const n = await request(u, { ...opts, userAgent: NEUTRAL_UA });
@@ -1377,6 +1450,8 @@ async function stepInitialize(c: Ctx): Promise<Finding> {
     rpcId: id,
   });
   const evidence = [`POST initialize with Bearer token: ${describe(r)}`];
+  const vendor = botChallenge(r);
+  if (vendor) return challenged(c, step, 'The first request after sign-in', r, vendor, evidence);
   const msg = r.status === 200 ? rpcFromResponse(r, id) : undefined;
   if (!msg?.result) {
     const blocked = looksBlocked(r);
