@@ -599,3 +599,15 @@ step-by-step questions, so these were made without asking.
       on a connection that is still open are now counted too.
     - `record` shows control characters from a client as `?`.
     - Not limited: the log of `record`, and the number of open connections.
+40. **After a second security review (2026-12-24).** It found no hole that had
+    to be closed before 0.3.0, but bugs that came with the fixes and earlier work.
+    - **Proxy.** With `NODE_USE_ENV_PROXY=1`, requests that do not use `fetch`
+      went past the proxy, so good servers failed. They now take the same way.
+    - **Our own words stay readable.** A code or token of under 8 characters is
+      not hidden, and neither is one made of ordinary words. Else a server could
+      blank out the reason and the fix by giving them out as a token. It can
+      still hide single long words, with a visible mark.
+    - The relay passes on an empty answer that is marked as compressed.
+    - Known and not fixed: a relay recording still shows a code written in an
+      unusual form (after `;` instead of `?` or `&`) and a secret inside
+      `error_description`. We have not seen either from a real server.

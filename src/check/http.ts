@@ -50,9 +50,12 @@ export interface ReqOptions {
 
 export type Agent = http.Agent;
 
+/** An agent that takes the same way as fetch does: through the proxy of the environment, if Node was told to use it. */
+const agentFor = (url: URL, o: https.AgentOptions = {}): Agent => new (url.protocol === 'https:' ? https : http).Agent({ ...o, ...(viaProxy() ? { proxyEnv: process.env } : {}) });
+
 /** One connection, used again for the next request as long as the server keeps it open. */
 export function oneConnection(url: URL): Agent {
-  return new (url.protocol === 'https:' ? https : http).Agent({ keepAlive: true, maxSockets: 1 });
+  return agentFor(url, { keepAlive: true, maxSockets: 1 });
 }
 
 function errCode(e: unknown): { code: string; message: string } {
@@ -115,7 +118,7 @@ async function plainRequest(url: string, o: ReqOptions, guard?: Guard): Promise<
       {
         method: o.method ?? 'GET',
         headers: { 'user-agent': o.userAgent ?? NEUTRAL_UA, ...(o.headers ?? {}) },
-        agent: o.agent ?? false,
+        agent: o.agent ?? (viaProxy() ? agentFor(new URL(url)) : false),
         signal: AbortSignal.any([AbortSignal.timeout(o.timeoutMs), stop.signal, ...(o.signal ? [o.signal] : [])]),
         lookup: guard && guardedLookup(url, guard),
       },
@@ -178,14 +181,15 @@ export async function request(url: string, o: ReqOptions): Promise<HttpResult> {
   return r;
 }
 
-/** Node was told to use the proxy of the environment, which looks up names itself. Only fetch goes through it here, and the web page never does. */
+/** Node was told to use the proxy of the environment, which looks up names itself. The web page never does. */
 const viaProxy = () => !guard && (process.env.NODE_USE_ENV_PROXY === '1' || [...process.execArgv, process.env.NODE_OPTIONS ?? ''].some((a) => a.includes('--use-env-proxy')));
 
 async function send(url: string, o: ReqOptions, guard: Guard | undefined): Promise<HttpResult> {
   const direct = o.agent || o.connectMs || o.onText;
-  if (direct || (guard && !viaProxy())) return plainRequest(url, o, guard);
+  if (!viaProxy() && (direct || guard)) return plainRequest(url, o, guard);
   const refused = guard && (await refusalFor(url, guard));
   if (refused) return noAnswer(refused);
+  if (direct) return plainRequest(url, o); // the proxy connects, so a guard would check the address of the proxy
   const t0 = Date.now();
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new DOMException('timeout', 'TimeoutError')), o.timeoutMs);
@@ -227,7 +231,7 @@ async function send(url: string, o: ReqOptions, guard: Guard | undefined): Promi
     }
     return { ok: true, status: res.status, headers: res.headers, contentType, text, ms: Date.now() - t0, bodyTimedOut };
   } catch (e) {
-    if (/body length does not match/i.test(errCode(e).message)) return plainRequest(url, o, guard);
+    if (/body length does not match/i.test(errCode(e).message)) return plainRequest(url, o, viaProxy() ? undefined : guard);
     return noAnswer(errCode(e), Date.now() - t0);
   } finally {
     clearTimeout(timer);
