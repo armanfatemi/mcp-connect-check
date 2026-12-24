@@ -151,3 +151,15 @@ step-by-step questions, so these were made without asking.
       official SDKs accept it, and Python servers often produce it.
     - Running the recipes also showed that `fetch` can fail on a 421, which hid
       the host-check failure. `request()` now falls back to `node:http`.
+25. **Bot-check pages, and `--from-cloud` when nothing answers here
+    (2026-12-23).** Both gaps showed up when checking servers from open
+    claude-ai-mcp threads.
+    - A CAPTCHA page can come with HTTP 200 (LiteSpeed, claude-ai-mcp#1442),
+      and was reported as proxy buffering. Bot checks are now recognised by
+      the headers Cloudflare and AWS document, LiteSpeed's form, or the page
+      title. A title alone is matched narrowly, to avoid naming a normal page.
+    - The LiteSpeed recipe comes from its documentation and was not run.
+    - `--from-cloud` was skipped when `reach` failed, which is when it helps
+      most. The result is now part of the `reach` finding, not a second
+      failure, so there is still one failing step per run. `/` is tried from
+      here too, so a stuck MCP app is not called a blocked address.

@@ -35,6 +35,8 @@ export type Fault =
   | 'hostCheck403' // the same, as the TypeScript SDK answers it
   | 'issuerTrailingSlash' // authorization_servers has one slash more than the issuer (Python SDK, pydantic URLs)
   | 'signInPage' // /authorize shows a consent page; approving it (approve=1) returns the code
+  | 'botChallenge' // LiteSpeed answers every request with a CAPTCHA page and HTTP 200 (claude-ai-mcp#1442)
+  | 'botChallengeMetadata' // Cloudflare challenges the discovery documents only
   | 'blockAuthedMcp' // WAF lets sign-in through but returns 403 to MCP requests with a token (claude-ai-mcp#1420)
   | 'resourceTemplatesMissing'; // advertises resources; resources/templates/list -> -32601
 
@@ -205,6 +207,18 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         res.writeHead(403, { 'content-type': 'text/html' });
         res.end('<html><body><h1>403 Forbidden</h1>Request blocked by bot control.</body></html>');
         return finish(403, undefined, 'blocked by simulated WAF (User-Agent rule)');
+      }
+
+      if (faults.has('botChallenge')) {
+        // Cut down from the page a real LiteSpeed server sent on 2026-12-23.
+        res.writeHead(200, { 'content-type': 'text/html', server: 'LiteSpeed' });
+        res.end('<!DOCTYPE html><html><head><title>Bot Verification</title></head><body><form id="lsrecaptcha-form" method="POST" action="/.lsrecap/recaptcha?"></form></body></html>');
+        return finish(200, undefined, 'CAPTCHA page');
+      }
+      if (faults.has('botChallengeMetadata') && url.pathname.startsWith('/.well-known/oauth-authorization-server')) {
+        res.writeHead(403, { 'content-type': 'text/html', 'cf-mitigated': 'challenge' });
+        res.end('<html><head><title>Just a moment...</title></head></html>');
+        return finish(403, undefined, 'challenge page');
       }
 
       if (faults.has('redirectToOtherHost') && url.pathname === mcpPath) {

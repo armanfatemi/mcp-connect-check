@@ -71,6 +71,21 @@ test('a Cloudflare recipe names the hostname and both Anthropic ranges', () => {
   assert.match(t, /Bot Fight Mode/);
 });
 
+test('a bot check gets the recipe of whoever sent it', () => {
+  const recipe = (challenge: 'litespeed' | 'cloudflare' | 'other', url = 'https://mcp.example.com/wp-json/mcp/v1.0') => {
+    const i = input('bot-challenge', { edge: 'nginx', projects: [] });
+    i.finding.challenge = challenge;
+    i.report.url = url;
+    return recipesFor(i)[0];
+  };
+  const ls = recipe('litespeed');
+  assert.match(ls.code!, /^RewriteRule \^wp-json\/mcp\/v1\\\.0 - \[E=verifycaptcha:off\]$/m);
+  assert.match(ls.steps.join(' '), /LsRecaptcha 0/);
+  assert.match(recipe('litespeed', 'https://mcp.example.com/').code!, /^RewriteRule \^\$ -/m, 'must not cover the whole site');
+  assert.match(recipe('cloudflare').title, /Cloudflare/);
+  assert.match(recipe('other').title, /your firewall/);
+});
+
 test("other hosts never get Anthropic's addresses", () => {
   for (const cause of CAUSES) for (const stack of stacks) assert.ok(!/160\.79/.test(JSON.stringify(recipesFor(input(cause, stack, 'chatgpt')))), cause);
 });

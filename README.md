@@ -34,7 +34,7 @@ It works out your setup from the project files, the response headers and your
 sign-in server's address. It has specific fixes for:
 
 - **SDKs:** the MCP TypeScript SDK (v1, v2), the MCP Python SDK (1.x, 2.x) and FastMCP
-- **Firewalls and proxies:** Cloudflare, AWS WAF, Vercel and nginx
+- **Firewalls and proxies:** Cloudflare, AWS WAF, Vercel, LiteSpeed's CAPTCHA and nginx
 - **Sign-in servers:** Auth0, Keycloak, Microsoft Entra, WorkOS AuthKit and Clerk
 
 For anything else you get general advice. Nothing is changed for you unless
@@ -129,8 +129,8 @@ issue they came from.
 | Step | Fails when | Issue it came from |
 |---|---|---|
 | `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token). A same-host 307/308 is a warning | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121) |
-| `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`) | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
-| `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244) |
+| `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`). If your own computer gets no answer, `reach` uses the same test to say whether the server is down or only blocked for you | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
+| `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one, or answers with a CAPTCHA or bot-check page | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244), [#1442](https://github.com/anthropics/claude-ai-mcp/issues/1442) |
 | `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only; server speaks only the 2026-07-28 revision; `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401 | [claude-ai-mcp#981](https://github.com/anthropics/claude-ai-mcp/issues/981) |
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
 | `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` differs from the URL you enter (exact for Claude; a trailing slash or shorter path is a warning for SDK-based hosts) | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |

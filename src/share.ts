@@ -18,7 +18,7 @@ export function likelySide(r: Report): { side: Side; label: string; text: string
     };
   }
   const failing = r.findings.at(-1)!;
-  const edge = ['reach', 'network', 'firewall'].includes(r.failedStep ?? '') || (r.failedStep === 'initialize' && !!failing.sources?.length);
+  const edge = ['reach', 'network', 'firewall'].includes(r.failedStep ?? '') || failing.cause === 'bot-challenge' || (r.failedStep === 'initialize' && !!failing.sources?.length);
   return edge
     ? { side: 'network', label: 'Your network', text: 'Requests are stopped or changed before they reach your MCP server: look at DNS, TLS, redirects, firewall and CDN settings.' }
     : { side: 'server', label: 'Your server', text: 'The MCP server or its sign-in server gave an answer the host cannot work with.' };
