@@ -69,9 +69,15 @@ function inOwnNetwork(ip: string): boolean {
 /** True for an address on the public internet that is not in this machine's own network. */
 export function isPublicAddress(ip: string): boolean {
   if (net.isIP(ip) && !ip.includes('%') && inOwnNetwork(ip)) return false;
+  if (net.isIPv6(ip) && !ip.includes('%') && wrapped4.check(ip, 'ipv6')) return isPublicAddress(lastV4(ip));
+  return isGlobalAddress(ip);
+}
+
+/** The same, but the public addresses of this machine and its neighbours count too: people run the check next to their own server. */
+export function isGlobalAddress(ip: string): boolean {
   if (net.isIPv4(ip)) return !reserved4.check(ip, 'ipv4');
   if (!net.isIPv6(ip) || ip.includes('%')) return false;
-  if (wrapped4.check(ip, 'ipv6')) return isPublicAddress(lastV4(ip));
+  if (wrapped4.check(ip, 'ipv6')) return isGlobalAddress(lastV4(ip));
   return global6.check(ip, 'ipv6') && !reserved6.check(ip, 'ipv6');
 }
 
@@ -114,6 +120,8 @@ export interface Guard {
   /** The only ports to connect to. Leave out for any. */
   ports?: number[];
   resolve?: Resolve;
+  /** Says why an address is refused, in place of the usual text. */
+  explain?(host: string, addresses: string[]): string;
   /** Called before each request, once its addresses are allowed. The request waits for it, and uses only the addresses it gives back, if any. */
   admit?(host: string, addresses: string[]): Promise<string[] | void>;
   /** Called for each address that a request really goes to. */
@@ -126,6 +134,7 @@ export interface Refusal {
 }
 
 const NOT_PUBLIC: Refusal = { code: 'NOT_PUBLIC', message: 'the address is not on the public internet, or is in the same network as this page, so nothing was sent to it' };
+const notPublic = (g: Guard, host: string, addresses: string[]): Refusal => ({ ...NOT_PUBLIC, message: g.explain?.(host, addresses) ?? NOT_PUBLIC.message });
 const portOf = (u: URL) => Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
 
 /** What can be refused from the URL alone. An IP address in it must be checked here: Node never looks one up. */
@@ -134,7 +143,7 @@ export function refuseUrl(url: string, g: Guard): Refusal | undefined {
   const u = new URL(url);
   if (g.ports && !g.ports.includes(portOf(u))) return { code: 'PORT_REFUSED', message: `only ports ${g.ports.join(', ')} are checked, so nothing was sent to it` };
   const ip = literalIp(url);
-  if (ip && !g.allow(ip, portOf(u))) return NOT_PUBLIC;
+  if (ip && !g.allow(ip, portOf(u))) return notPublic(g, ip, [ip]);
   return undefined;
 }
 
@@ -150,7 +159,10 @@ export function guardedLookup(url: string, g: Guard): LookupFunction {
   return (hostname, options, callback) => {
     const checked = async () => {
       const found = await (g.resolve ?? systemNames)(hostname);
-      if (!found.length || !found.every((a) => g.allow(a.address, port))) throw Object.assign(new Error(NOT_PUBLIC.message), { code: NOT_PUBLIC.code });
+      if (!found.length || !found.every((a) => g.allow(a.address, port))) {
+        const { code, message } = notPublic(g, hostname, found.map((a) => a.address));
+        throw Object.assign(new Error(message), { code });
+      }
       const admitted = await g.admit?.(hostname, found.map((a) => a.address));
       return admitted ? found.filter((a) => admitted.includes(a.address)) : found;
     };
@@ -167,5 +179,63 @@ export async function refusalFor(url: string, g: Guard): Promise<Refusal | undef
   const refused = refuseUrl(url, g);
   if (refused || literalIp(url)) return refused;
   const { hostname } = new URL(url);
-  return new Promise((resolve) => guardedLookup(url, g)(hostname, { all: true }, (e) => resolve(e?.code === NOT_PUBLIC.code ? NOT_PUBLIC : undefined)));
+  return new Promise((resolve) => guardedLookup(url, g)(hostname, { all: true }, (e) => resolve(e?.code === NOT_PUBLIC.code ? { ...NOT_PUBLIC, message: e.message } : undefined)));
+}
+
+/** A VPN app that answers DNS itself gives names made-up addresses from here, and passes the traffic on to the real ones. */
+const madeUp = (ip: string) => /^198\.1[89]\./.test(ip);
+
+export interface Network {
+  resolve?: Resolve;
+  isPublic?(address: string, port: number): boolean;
+}
+
+/**
+ * Which addresses a check at the command line may connect to. A server on the
+ * internet must not send it to the machine or network it runs on, so nothing
+ * such a server names may be private. For a server that is private itself,
+ * its sign-in server may be too.
+ *
+ * The entered address is looked up once to tell which of these it is, and is
+ * held to the answer: a name that looked private cannot become public later,
+ * and with it lift the rule for everything else.
+ */
+export function networkRules(entered: URL, o: Network & { waitMs: number; refused(host: string, addresses: string[]): void }): (url: string) => Promise<Guard | undefined> {
+  const { resolve = systemNames, isPublic = (ip) => isGlobalAddress(ip) || madeUp(ip) } = o;
+  /** A name with both kinds is used through those that are allowed. */
+  const guard = (allow: Guard['allow'], port: number, explain: (host: string, addresses: string[]) => string): Guard => ({
+    allow,
+    resolve: async (name) => {
+      const all = await resolve(name);
+      const allowed = all.filter((a) => allow(a.address, port));
+      return allowed.length ? allowed : all;
+    },
+    explain,
+  });
+  const lookUp = async (): Promise<'public' | 'private' | 'typed'> => {
+    const ip = literalIp(entered.href);
+    const port = portOf(entered);
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<[]>((r) => (timer = setTimeout(r, o.waitMs, [])));
+    const found = ip ? [{ address: ip }] : await Promise.race([resolve(entered.hostname).catch(() => []), late]);
+    clearTimeout(timer);
+    if (!found.length || found.some((a) => isPublic(a.address, port))) return 'public';
+    return ip || /(^|\.)localhost$/.test(entered.hostname) ? 'typed' : 'private';
+  };
+  let kind: ReturnType<typeof lookUp> | undefined;
+  return async (url) => {
+    const is = await (kind ??= lookUp());
+    if (is === 'typed' || !URL.canParse(url)) return undefined;
+    const u = new URL(url);
+    if (is === 'private') {
+      if (u.hostname !== entered.hostname) return undefined;
+      return guard((ip, port) => !isPublic(ip, port), portOf(u), (host) => `${host} led to a private address first and now leads to a public one, so nothing was sent to it`);
+    }
+    // Its certificate proves that this is still the same server.
+    if (u.protocol === 'https:' && u.origin === entered.origin) return undefined;
+    return guard(isPublic, portOf(u), (host, addresses) => {
+      if (host !== addresses[0]) o.refused(host, addresses);
+      return `${host}${host === addresses[0] ? ' is' : ` leads to ${addresses.join(', ')}, which is`} not a public address, so nothing was sent to it`;
+    });
+  };
 }

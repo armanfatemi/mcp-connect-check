@@ -13,9 +13,9 @@ import { HOSTS, callbackFor, codexAcceptsEndpoints, codexCallbackId, type HostId
 async function checkAt(publicBase: string, host: HostId, faults: Fault[] = [], edit: (path: string, text: string) => string = (_, t) => t): Promise<Report> {
   const probe = await startProbe({ faults, publicBase });
   const real = { fetch: globalThis.fetch, lookup: dns.lookup, https: https.request };
-  dns.lookup = (async () => [{ address: '203.0.113.7', family: 4 }]) as unknown as typeof dns.lookup;
+  dns.lookup = (async () => [{ address: '93.184.215.14', family: 4 }]) as unknown as typeof dns.lookup;
   syncBuiltinESMExports();
-  https.request = ((url: string, o: http.RequestOptions, cb: (res: http.IncomingMessage) => void) => http.request(`http://127.0.0.1:${probe.port}${new URL(url).pathname}`, { ...o, agent: false }, cb)) as unknown as typeof https.request;
+  https.request = ((url: string, o: http.RequestOptions, cb: (res: http.IncomingMessage) => void) => http.request(`http://127.0.0.1:${probe.port}${new URL(url).pathname}${new URL(url).search}`, { ...o, agent: false }, cb)) as unknown as typeof https.request;
   globalThis.fetch = async (input, init) => {
     const u = new URL(String(input));
     const res = await real.fetch(`http://127.0.0.1:${probe.port}${u.pathname}${u.search}`, init);

@@ -37,6 +37,11 @@ runs:
         [ -z "$MCP_CLIENT_ID" ] || args+=("--client-id=$MCP_CLIENT_ID")
         [ "$MCP_FROM_CLOUD" != "true" ] || args+=(--from-cloud)
         code=0
+        # Until the token comes again, the runner takes no line of the output as a command.
+        token="stop-$(node -p 'require("node:crypto").randomUUID()')"
+        echo "::stop-commands::$token"
         node "$GITHUB_ACTION_PATH/src/cli.ts" "${args[@]}" -- "$MCP_URL" || code=$?
+        echo # the output may not end its last line
+        echo "::$token::"
         [ ! -f "$report" ] || cat "$report" >> "$GITHUB_STEP_SUMMARY"
         exit "$code"

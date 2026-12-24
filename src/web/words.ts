@@ -156,7 +156,7 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
     }
     return {
       title: 'This address works only inside a private network.',
-      why: `Your own devices may be able to open ${c.host}, but ${c.n} connects from the internet and cannot.`,
+      why: `Your own devices may be able to open ${c.f.address ?? c.host}, but ${c.n} connects from the internet and cannot.`,
       who: 'host',
       steps: ['The server needs an address that everyone on the internet can reach.', 'Ask whoever set up the server or your network. You can send them the message below.'],
       ask: `${c.host} leads to a private address, so ${c.n} cannot reach it from the internet. Please give the server a public address, for example through a hosting service or a tunnel, and check what public DNS answers for this name.`,
@@ -234,6 +234,13 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
       enter,
     };
   },
+  'redirect-to-http': (c) => ({
+    title: 'The address sends visitors on to one without encryption.',
+    why: `You entered an address with https, but the server sends ${c.n} on to one with http. Others could read along there, so the sign-in must not go that way.`,
+    who: 'host',
+    steps: ['Look in the settings of your site or server for its own address. It has to start with https://.', 'If it already does, send the message below to your web host, or to whoever set up the server.'],
+    ask: `${c.url} redirects to an address that starts with http instead of https. Please make every redirect there lead to https. If the server runs behind a proxy, the proxy has to tell it that visitors use https (X-Forwarded-Proto).`,
+  }),
   'cloud-blocked': (c) => ({
     title: c.f.status === 'warn' ? "The server answers Google's network only some of the time." : "The server does not answer Google's network, where Claude connects from.",
     why: 'It does answer this page. Something blocks visitors from that network, and most often that is the protection against attacks at the web host.',

@@ -35,7 +35,8 @@ Check options:
                     Tools are listed, never called. Tokens stay in memory.
   --client-id <id>  Test a client that you registered by hand, as if you had typed
                     its ID into the host. Nothing is registered. Its secret is
-                    read from the environment variable MCP_CLIENT_SECRET only
+                    read from the environment variable MCP_CLIENT_SECRET only,
+                    and sent only with --login
   --callback <url>  With --client-id: the exact callback you allowed, if the host
                     shows its own (ChatGPT) or you chose the port (Claude Code)
   --from-cloud      Also test the connection from Google Cloud, the network Claude
@@ -45,7 +46,8 @@ Check options:
   --verbose         Show the requests and responses behind every step
   --timeout <ms>    Per-request timeout (default 10000, Claude's own limit)
   --no-register     Do not register a test OAuth client on your server
-  --allow-local     Allow http:// and private addresses (local testing only)
+  --allow-local     Allow http:// and private addresses, also those your server
+                    names (local testing only)
 
 Record options:
   --port <n>        Port to listen on (default 8787)

@@ -112,7 +112,7 @@ which only ChatGPT knows.
 
 | Step | Fails when | Issue it came from |
 |---|---|---|
-| `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token); for Claude, the URL uses a port other than 443. A same-host 307/308 is a warning, and so are a `trycloudflare.com` address for Claude and a server that [has to wake up first](#slow-and-unsteady-servers) | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121), [#1319](https://github.com/anthropics/claude-ai-mcp/issues/1319), [#1231](https://github.com/anthropics/claude-ai-mcp/issues/1231), [#475](https://github.com/anthropics/claude-ai-mcp/issues/475) |
+| `reach` | DNS gives no public IPv4 address; TLS is invalid; the URL redirects to another host (the host drops your token), or from https to http (anyone on the way could read the token, so the check does not follow it); for Claude, the URL uses a port other than 443. A same-host 307/308 is a warning, and so are a `trycloudflare.com` address for Claude and a server that [has to wake up first](#slow-and-unsteady-servers) | [claude-ai-mcp#1121](https://github.com/anthropics/claude-ai-mcp/issues/1121), [#1319](https://github.com/anthropics/claude-ai-mcp/issues/1319), [#1231](https://github.com/anthropics/claude-ai-mcp/issues/1231), [#475](https://github.com/anthropics/claude-ai-mcp/issues/475) |
 | `network` | Google Cloud, the network Claude connects from, cannot reach your server (only with `--from-cloud`). If your own computer gets no answer, `reach` uses the same test to say whether the server is down or only blocked for you | [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458) |
 | `firewall` | Your edge blocks the host's user agent (`Claude-User`, `python-httpx/0.28.1`) but not a neutral one, or answers with a CAPTCHA or bot-check page | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1244](https://github.com/anthropics/claude-ai-mcp/issues/1244), [#1442](https://github.com/anthropics/claude-ai-mcp/issues/1442) |
 | `transport` | The server accepts only `localhost` as its hostname; legacy HTTP+SSE only and the host does not use that, or its address for messages does not work ([more](#the-old-httpsse-transport)); the server speaks only 2026-07-28 and the host cannot use that ([more](#how-hosts-open-the-connection)); after a refused `server/discover`, the next request on the same connection fails (Claude Code; a warning for Claude and ChatGPT); `initialize` errors; the response body never arrives (proxy buffering); POST answers neither 200 nor 401, or answers with a web page ([it then looks for the right address](#the-right-address)) | [claude-ai-mcp#426](https://github.com/anthropics/claude-ai-mcp/issues/426), [#981](https://github.com/anthropics/claude-ai-mcp/issues/981), [claude-code#116260](https://github.com/anthropics/claude-code/issues/116260) |
@@ -234,10 +234,12 @@ npx mcp-connect-check <url> --client-id <id> --login
 
 **The secret** is read from the environment variable `MCP_CLIENT_SECRET` and
 from nowhere else. There is no flag for it, because flags stay in the shell
-history. It is sent only to your sign-in server's token endpoint, over https.
-It is removed from everything this tool prints or writes, also when the server
-repeats it, and the programs it starts (your browser, a coding agent) do not
-get it.
+history. It is sent only with `--login`, and only to the token endpoint that
+your server names. The check shows that address first, so that you can stop if
+you do not know it. It is sent over https only, or to your own computer (with
+`--allow-local`, also over http). It is removed from everything this tool prints
+or writes, also when the server repeats it, and the programs it starts (your
+browser, a coding agent) do not get it.
 
 **The callback** is the host's own, because that is the one your client allows.
 - Claude Code, Cursor, VS Code and Codex use an address on your computer. The
@@ -269,7 +271,9 @@ What each host does with a client ID you type in:
   server, for example, so Claude connects there without a client ID from you.
 
 The tokens from this sign-in are not revoked, because the host uses the same
-client and could lose its connection. They are never written anywhere.
+client and could lose its connection. They are never written anywhere. In other
+runs with `--login`, tokens are revoked at the end, but only at a server that
+took part in the sign-in.
 
 ## Find out which side stopped
 
@@ -327,11 +331,29 @@ at the same time, each is judged by its own requests.
   returns to your server's own address, past the relay, and sign-in may fail
   for that reason only. The result says so. Use `--login` there.
 
+## What a server cannot make the check do
+
+Your server names other addresses: where to sign in, where to get a token. The
+check does not trust them blindly.
+
+- **Private addresses.** If your server is on the internet, the check does not
+  connect to a private address that it names, such as `10.0.0.5` or a cloud
+  machine's metadata service. Claude and ChatGPT cannot reach one either, so
+  for them it is a failure. For a host on your own computer the check stops and
+  says why. If the address is your own, run again with `--allow-local`. A server
+  that is itself on `localhost` or in your network is checked as before.
+- **https.** Codes, tokens and the client secret go over https only, or to your
+  own computer.
+- **Text from the server** is shown without control characters. In a prompt for
+  a coding agent it stands in one marked block, as data.
+
 ## Share a report
 
 `--report report.md` or `--report report.html` writes the result with a line
 saying where to look: your server, your network or the host. Known secret
-fields and key-like URL parts are removed, but read it before you post it.
+fields and keys in the address are removed, also where the server repeats them.
+Links and mentions in the server's text are switched off. Read it before you
+post it all the same.
 
 ## Run it in CI
 

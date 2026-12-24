@@ -45,19 +45,12 @@ export function clientAuth(host: HostProfile, as: Record<string, unknown>, clien
   return { method, headers: {}, params: method === 'none' ? { client_id: id } : { client_id: id, client_secret: secret! } };
 }
 
-/** Removes the secret, in every form it is sent in, from text a server sent back. */
-export function scrubber(client: ManualClient | undefined): (text: string) => string {
+/** Every form the secret is sent in. How a server escapes them when it repeats one is not listed here: `Secrets` sees through that. */
+export function secretForms(client: ManualClient | undefined): string[] {
   const { id = '', secret } = client ?? {};
-  if (!secret) return (t) => t;
-  const forms = new Set([secret, encodeURIComponent(secret), formEncode(secret), JSON.stringify(secret).slice(1, -1), Buffer.from(secret).toString('base64')]);
-  for (const b of [basic(id, secret), basic(formEncode(id), formEncode(secret))]) {
-    forms.add(b);
-    forms.add(b.replace(/=+$/, ''));
-    forms.add(Buffer.from(b, 'base64').toString('base64url'));
-  }
-  // Longest first, so that no part of a longer form is left over.
-  const all = [...forms].sort((a, b) => b.length - a.length);
-  return (t) => all.reduce((s, f) => s.replaceAll(f, '<client secret>'), t);
+  if (!secret) return [];
+  const encoded = [Buffer.from(secret).toString('base64'), basic(id, secret), basic(formEncode(id), formEncode(secret))].map((b) => b.replace(/=+$/, ''));
+  return [secret, ...encoded, ...encoded.map((b) => b.replaceAll('+', '-').replaceAll('/', '_'))];
 }
 
 /** A secret goes out over https only, or to this computer. */

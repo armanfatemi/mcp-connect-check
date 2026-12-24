@@ -265,11 +265,12 @@ test('no URL that a server can name leads to a private address', async (t) => {
     registration_endpoint: { change: (to) => (p, a) => (inJson(AS, 'registration_endpoint', same)(to)(p, a, ''), inJson(AS, 'client_id_metadata_document_supported', () => false)(to)(p, a, '')), used: true },
     authorization_endpoint: { change: inJson(AS, 'authorization_endpoint', same), used: true },
     token_endpoint: { change: inJson(AS, 'token_endpoint', same), used: true },
-    revocation_endpoint: { change: inJson(AS, 'revocation_endpoint', same), used: true },
     // Tried without a token, to see whether an MCP server answers there.
     'redirect of the server to another host (307)': { change: redirect(/^\/mcp/, 307), used: true },
     'redirect of the server to another host (302)': { change: redirect(/^\/mcp/, 302), used: true },
     // The check does not open these today. If it starts to, the guard must hold there too.
+    // Tokens are revoked only at a server that took part in the sign-in.
+    revocation_endpoint: { change: inJson(AS, 'revocation_endpoint', same), used: false },
     resource: { change: inJson(PRM, 'resource', same), used: false },
     issuer: { change: inJson(AS, 'issuer', same), used: false },
     jwks_uri: { change: inJson(AS, 'jwks_uri', same), used: false },
