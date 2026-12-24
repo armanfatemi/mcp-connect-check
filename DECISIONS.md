@@ -644,3 +644,15 @@ step-by-step questions, so these were made without asking.
       because such a schema is valid.
     - Left out, because nothing shows from outside: blocks of single Anthropic
       addresses, and sign-ins that Claude or ChatGPT drops on its own side.
+43. **The relay with the real claude.ai (2026-12-24).** One connection to our own
+    probe server, with the relay behind a Cloudflare quick tunnel. Sign-in,
+    token, `tools/list` and one tool call all passed, and the relay said
+    "Connected".
+    - Claude used what the `claude` profile expects: `python-httpx/0.28.1` up to
+      the token, then `Claude-User`, its client ID metadata document, and
+      `server/discover` in 2026-07-28. The requests from its servers came from the Anthropic
+      addresses that we list.
+    - The quick tunnel worked, so its warning now says that some people report
+      failures, not that Claude often fails. It stays a warning: the reports are
+      real, and one success does not refute them.
+    - Not tested: a connection that fails with claude.ai, and ChatGPT.

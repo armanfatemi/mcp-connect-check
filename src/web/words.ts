@@ -216,7 +216,7 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
     };
   },
   'quick-tunnel': () => ({
-    title: 'Claude often fails with temporary trycloudflare.com addresses.',
+    title: 'Claude sometimes fails with temporary trycloudflare.com addresses.',
     why: 'These addresses are meant for short tests. In several reports the connection broke off after sign-in. One of those servers worked at once under its own name.',
     who: 'you',
     steps: ['Give the server an address under a domain name of your own. In Cloudflare this is called a named tunnel.'],
