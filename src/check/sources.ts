@@ -144,6 +144,46 @@ export const SOURCES = {
     'https://github.com/anthropics/claude-ai-mcp/issues/176',
     'Token exchange fails because the server accepts only JSON; Claude sends application/x-www-form-urlencoded (RFC 6749).',
   ),
+  entraNoSecret: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1000',
+    'AADSTS7000218 at the token exchange: the callback was registered under Web in Entra and no client secret was entered. Entering it fixed it (reporter).',
+    '2026-12-24',
+  ),
+  entraPlatform: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/894',
+    'The callback was registered as SPA, then as Web without a secret. Neither works; "Mobile and desktop applications" does (reporter).',
+    '2026-12-24',
+  ),
+  entraRefreshScope: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1344',
+    'AADSTS90009 on refresh: client and API share one Entra app registration, and Claude sends resource but no scope. Adding scope at the token endpoint fixed it.',
+    '2026-12-24',
+  ),
+  githubNoSecret: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1134',
+    'A client ID was entered without a secret. A collaborator: GitHub gives a code, then no token without the secret.',
+    '2026-12-24',
+  ),
+  claudeSecretPost: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/667',
+    'Server log of a typed client ID and secret: Claude sends client_secret_post although only client_secret_basic is listed. Still open.',
+    '2026-12-24',
+  ),
+  salesforceJwt: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1093',
+    'Sign-in works, then 401 to the first request with the token. A collaborator: Salesforce MCP servers expect JWT-based access tokens, and the app issues opaque ones.',
+    '2026-12-24',
+  ),
+  salesforceJwtSetting: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/626',
+    'The same failure. A collaborator names the setting: "Issue JSON Web Token (JWT)-based access tokens for named users" in the External Client App.',
+    '2026-12-24',
+  ),
+  salesforceClosed: S(
+    'https://github.com/anthropics/claude-ai-mcp/issues/1114',
+    'Claude tries to register with a Salesforce sandbox, which answers 401 invalid_client. A collaborator: Salesforce has no open registration, enter the Consumer Key as client ID.',
+    '2026-12-24',
+  ),
 } as const satisfies Record<string, Source>;
 
 /** The issue threads behind each step, cited when a finding names none of its own. */
@@ -191,4 +231,11 @@ export const DOCS = {
   rfc8414: 'https://www.rfc-editor.org/rfc/rfc8414',
   rfc9207: 'https://www.rfc-editor.org/rfc/rfc9207',
   rfc8252: 'https://www.rfc-editor.org/rfc/rfc8252#section-7.3',
+  rfc6749Errors: 'https://www.rfc-editor.org/rfc/rfc6749#section-5.2',
+  rfc7591: 'https://www.rfc-editor.org/rfc/rfc7591#section-3',
+  entraCodes: 'https://learn.microsoft.com/en-us/entra/identity-platform/reference-error-codes',
+  entraFlow: 'https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow',
+  entraRedirect: 'https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri',
+  entraMcp: 'https://learn.microsoft.com/en-us/entra/agent-id/secure-mcp-server-with-entra-id',
+  salesforceApp: 'https://developer.salesforce.com/docs/platform/hosted-mcp-servers/guide/create-external-client-app.html',
 } as const;

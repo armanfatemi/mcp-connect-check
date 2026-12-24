@@ -60,6 +60,8 @@ interface Context {
   wp: boolean;
   edge: Stack['edge'];
   recipe?: Recipe['id'];
+  /** Where the sign-in service sends people back to. */
+  callback: string;
 }
 
 type Draft = Omit<Words, 'who' | 'letter'> & { who: keyof typeof WHO; /** What to ask the web host or the developer. */ ask?: string };
@@ -418,6 +420,18 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
     ],
     ask: `${c.n} cannot register with the sign-in service of the MCP server. Please turn on dynamic client registration or client ID metadata documents, or tell me which client ID to enter in ${c.n}.`,
   }),
+  'needs-client-id': (c) => ({
+    title: `The sign-in service has to know ${c.n} first.`,
+    why: `A sign-in service lets only known apps ask people to sign in. At many services an app introduces itself. At this one a person has to do it, once: you add ${c.n} there and get a client ID, a kind of user name for the app.`,
+    who: 'you',
+    steps: [
+      'Look for "client ID" in the instructions of the server. Some services give you one, and at others you create it in the settings for developers.',
+      `When it asks for a callback or redirect address, enter ${c.callback}.`,
+      `Enter the client ID in ${c.n}, ${HOSTS[c.id].typedClient?.where ?? 'in the settings for this server'}. If you also got a secret, it goes there too. Never send the secret to anyone.`,
+      'If you cannot find out how, send the message below to whoever runs the server.',
+    ],
+    ask: `I would like to connect ${c.n} to your server, but it cannot register itself with the sign-in service. Please tell me which client ID to use, or how to create one. ${c.n} needs this callback address (redirect URI): ${c.callback}.`,
+  }),
   'tools-hang': (c) => ({
     title: 'The server connects, but never lists its tools.',
     why: `Tools are what ${c.n} can do with your server. It asked which ones there are, and got no answer.`,
@@ -483,11 +497,16 @@ const TO = { host: 'your web host', builder: 'whoever built your site', develope
 
 export function wordsFor(f: Finding, r: Report, stack: Stack, recipes: Recipe[]): Words {
   const u = new URL(r.url);
-  const c: Context = { f, n: HOSTS[r.host].short, id: r.host, host: u.hostname, url: r.url, wellKnown: `${u.origin}/.well-known/`, wp: !!stack.wordpress, edge: stack.edge, recipe: recipes.find((x) => x.id)?.id };
+  const c: Context = { f, n: HOSTS[r.host].short, id: r.host, host: u.hostname, url: r.url, wellKnown: `${u.origin}/.well-known/`, wp: !!stack.wordpress, edge: stack.edge, recipe: recipes.find((x) => x.id)?.id, callback: callback(r) };
   const { who, ask, ...draft } = (f.cause && DRAFTS[f.cause]?.(c)) ?? other(c);
   const elsewhere = ['ua-blocked', 'bot-challenge'].includes(f.cause ?? '') && blockedElsewhere(f, c.host);
-  const to = elsewhere ? TO.signIn : c.recipe === 'wp-rest-closed' ? TO.builder : c.recipe === 'wp-no-sign-in' || !toHost(who) ? TO.developer : TO.host;
+  const to = elsewhere ? TO.signIn : c.recipe === 'wp-rest-closed' ? TO.builder : c.recipe === 'wp-no-sign-in' || f.cause === 'needs-client-id' || !toHost(who) ? TO.developer : TO.host;
   return { ...draft, who: WHO[elsewhere ? 'signIn' : who](c), letter: ask ? letter(r, to, ask, f.summary) : undefined };
+}
+
+function callback(r: Report): string {
+  const uri = r.facts?.redirectUri;
+  return !uri || uri.includes('{') ? `the one that ${HOSTS[r.host].short} shows for your server` : uri;
 }
 
 /** A whole message, with nothing secret in it. */

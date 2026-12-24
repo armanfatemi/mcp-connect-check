@@ -10,6 +10,9 @@ inputs:
   register:
     description: Set to "true" to also test client registration. This creates test clients on your server on every run.
     default: 'false'
+  client-id:
+    description: ID of a client you registered by hand, for a server where hosts cannot register themselves. Without it, such a server fails the job.
+    default: ''
   from-cloud:
     description: Set to "true" to also test the connection from Google Cloud. Sends the hostname to globalping.io.
     default: 'false'
@@ -24,12 +27,14 @@ runs:
         MCP_URL: ${{ inputs.url }}
         MCP_HOST: ${{ inputs.host }}
         MCP_REGISTER: ${{ inputs.register }}
+        MCP_CLIENT_ID: ${{ inputs.client-id }}
         MCP_FROM_CLOUD: ${{ inputs.from-cloud }}
       run: |
         report="$RUNNER_TEMP/mcp-connect-check.md"
         rm -f "$report"
         args=(--host "$MCP_HOST" --report "$report")
         [ "$MCP_REGISTER" = "true" ] || args+=(--no-register)
+        [ -z "$MCP_CLIENT_ID" ] || args+=("--client-id=$MCP_CLIENT_ID")
         [ "$MCP_FROM_CLOUD" != "true" ] || args+=(--from-cloud)
         code=0
         node "$GITHUB_ACTION_PATH/src/cli.ts" "${args[@]}" -- "$MCP_URL" || code=$?

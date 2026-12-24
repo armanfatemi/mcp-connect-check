@@ -21,6 +21,8 @@ export interface Fixture {
   expectText?: RegExp;
   /** The run must stop at this step without failing. */
   expectStop?: StepId;
+  /** The run must end by saying that a client ID is needed, which is not a failure of the server. */
+  expectNeed?: boolean;
   /** Fail if the run takes longer than this. */
   maxMs?: number;
 }
@@ -110,9 +112,28 @@ export const FIXTURES: Fixture[] = [
     name: 'dynamic registration missing (no registration_endpoint, no CIMD)',
     faults: ['noRegistration'],
     host: 'claude',
-    expectFail: 'register',
+    expectFail: null,
+    expectNeed: true,
+    expectText: /needs a client ID/,
     source: 'https://github.com/anthropics/claude-ai-mcp/issues/705',
     required: true,
+  },
+  {
+    name: 'registration answers 401 to everyone, as Salesforce does',
+    faults: ['registrationClosed'],
+    host: 'claude',
+    expectFail: null,
+    expectNeed: true,
+    expectText: /does not let just anyone register/,
+    source: 'https://github.com/anthropics/claude-ai-mcp/issues/1114',
+  },
+  {
+    name: 'the MCP endpoint refuses the opaque token just issued',
+    faults: ['tokenRefusedAtMcp'],
+    host: 'claude',
+    expectFail: 'initialize',
+    expectText: /opaque, not a JWT/,
+    source: 'https://github.com/anthropics/claude-ai-mcp/issues/1093',
   },
   {
     name: 'wrong transport (legacy HTTP+SSE only)',
@@ -345,7 +366,7 @@ export const FIXTURES: Fixture[] = [
   { name: 'only 2026-07-28, behind sign-in', faults: ['modernOnly'], host: 'claude', expectFail: 'initialize', expectText: /supports only 2026-07-28/, source: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning' },
   { name: 'only 2026-07-28, refused before sign-in', faults: ['modernOnly', 'versionBeforeSignIn'], host: 'claude-code', expectFail: null, source: '-' },
   { name: 'only 2026-07-28, refused before sign-in', faults: ['modernOnly', 'versionBeforeSignIn'], host: 'claude', expectFail: 'transport', source: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning' },
-  { name: 'shows its tools to everyone in 2026-07-28, no registration', faults: ['discoverOpen', 'noRegistration'], host: 'claude', expectFail: 'register', source: '-' },
+  { name: 'shows its tools to everyone in 2026-07-28, no registration', faults: ['discoverOpen', 'noRegistration'], host: 'claude', expectFail: null, expectNeed: true, expectText: /needs a client ID/, source: '-' },
   { name: 'shows its tools to everyone in 2026-07-28', faults: ['discoverOpen'], host: 'claude-code', expectFail: null, expectWarn: ['tools.list'], expectText: /Sign-in was not checked/, source: '-' },
   { name: 'only 2026-07-28, without server/discover', faults: ['discoverMissing'], auth: false, host: 'claude-code', expectFail: 'transport', expectText: /does not answer server\/discover/, source: 'https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning' },
   ...(['claude', 'claude-code', 'chatgpt'] as const).flatMap((host): Fixture[] => [

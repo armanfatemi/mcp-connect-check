@@ -15,6 +15,18 @@ export interface Opening {
   modernOnly: 'works' | 'if-refused-by-name' | 'fails' | 'unknown';
 }
 
+export interface TypedClient {
+  /** Completes "enter it in <host> …". */
+  where: string;
+  /**
+   * How the host sends a typed secret to the token endpoint.
+   * post: always in the form (client_secret_post).
+   * sdk: the official TypeScript SDK's rule: Basic unless only post is listed.
+   * codex: the same choice, but encoded the way RFC 6749 asks for.
+   */
+  secret: 'post' | 'sdk' | 'codex';
+}
+
 export interface HostProfile {
   id: HostId;
   name: string;
@@ -34,6 +46,8 @@ export interface HostProfile {
   perServer?: { redirectUri: string; cimdClientId: string };
   /** Uses CIMD only if the AS lists one of these in token_endpoint_auth_methods_supported. Not set: no such rule. */
   cimdAuth?: string[];
+  /** Where a person can type in a client ID they got from the sign-in server. Not set: the host has no such field. */
+  typedClient?: TypedClient;
   /** The version in the `initialize` it sends. */
   protocolVersion: string;
   opens: Opening;
@@ -66,6 +80,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     redirectUris: ['https://claude.ai/api/mcp/auth_callback'],
     cimdClientId: 'https://claude.ai/oauth/mcp-oauth-client-metadata',
     cimdAuth: ['none'],
+    typedClient: { where: 'under "OAuth client" when you add the connector (to change a saved one, remove it and add it again)', secret: 'post' },
     protocolVersion: '2025-11-25',
     // Documented: it asks first, but "some Claude connections" send `initialize` without asking.
     opens: { first: 'server/discover', modernOnly: 'fails' },
@@ -86,6 +101,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
       mcpUserAgent: 'https://github.com/anthropics/claude-ai-mcp/issues/1320',
       oauthUserAgent: 'https://github.com/anthropics/claude-ai-mcp/issues/1320',
       protocolVersion: 'https://github.com/anthropics/claude-ai-mcp/issues/1214',
+      typedSecret: 'https://github.com/anthropics/claude-ai-mcp/issues/667',
     },
   },
   'claude-code': {
@@ -96,6 +112,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     redirectUris: ['http://localhost:{port}/callback'],
     cimdClientId: 'https://claude.ai/oauth/claude-code-client-metadata',
     cimdAuth: ['none'],
+    typedClient: { where: 'with claude mcp add --client-id <id> --client-secret --callback-port <port>', secret: 'sdk' },
     // Sent to servers that do not support 2026-07-28, which it asks for first (documented from v2.1.323).
     protocolVersion: '2025-11-25',
     // The fallback was also tried with 2.1.323 to 2.1.358 against local servers (DECISIONS.md, 32).
@@ -110,6 +127,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     lastChecked: '2026-12-23',
     inferred: {
       protocolVersion: 'https://github.com/anthropics/claude-ai-mcp/issues/1214',
+      typedSecret: 'not documented; assumed to follow the official TypeScript SDK',
     },
   },
   chatgpt: {
@@ -121,6 +139,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     cimdClientId: 'https://chatgpt.com/oauth/client.json',
     perServer: { redirectUri: 'https://chatgpt.com/connector/oauth/{callback_id}', cimdClientId: 'https://chatgpt.com/oauth/{callback_id}/client.json' },
     cimdAuth: ['none', 'private_key_jwt'],
+    typedClient: { where: 'in the OAuth settings when you create the app', secret: 'sdk' },
     protocolVersion: '2025-11-25',
     opens: { first: 'server/discover', modernOnly: 'unknown' },
     clientInfo: { name: 'openai-mcp', version: '1.0.0' },
@@ -130,6 +149,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
       'https://developers.openai.com/plugins/build/auth',
       'https://developers.openai.com/plugins/build/mcp-server',
       'https://developers.openai.com/plugins/deploy/troubleshooting',
+      'https://developers.openai.com/api/docs/guides/developer-mode',
       'https://developers.openai.com/api/docs/guides/ip-addresses',
     ],
     lastChecked: '2026-12-23',
@@ -137,6 +157,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
       opens: 'https://community.openai.com/t/1409169 and https://github.com/openai/openai-apps-sdk-examples/issues/260',
       clientInfo: 'not documented; placeholder value',
       protocolVersion: 'not documented; assumed 2025-11-25',
+      typedSecret: 'its docs name none, client_secret_post and client_secret_basic, but not the order; the official TypeScript SDK\'s order is assumed',
     },
   },
   cursor: {
@@ -145,6 +166,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     short: 'Cursor',
     hosted: false,
     redirectUris: ['http://localhost:8787/callback', 'https://www.cursor.com/agents/mcp/oauth/callback'],
+    typedClient: { where: 'as auth.CLIENT_ID and auth.CLIENT_SECRET in mcp.json', secret: 'sdk' },
     protocolVersion: '2025-11-25',
     // Since 3.30, as staff wrote in the forum on 2026-12-18.
     opens: { first: 'initialize', modernOnly: 'if-refused-by-name' },
@@ -156,6 +178,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
       opens: 'https://forum.cursor.com/t/172536',
       clientInfo: 'not documented; placeholder value',
       protocolVersion: 'not documented; assumed 2025-11-25',
+      typedSecret: 'https://forum.cursor.com/t/in-oauth-secret-prevents-mcp-authorization/174111',
     },
   },
   vscode: {
@@ -165,6 +188,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     hosted: false,
     redirectUris: ['http://127.0.0.1:33418/', 'https://vscode.dev/redirect'],
     cimdClientId: 'https://vscode.dev/oauth/client-metadata.json',
+    typedClient: { where: 'as oauth.clientId in mcp.json, and the secret with "Set Client Secret" above that line', secret: 'post' },
     protocolVersion: '2025-11-25',
     opens: { first: 'initialize', modernOnly: 'fails' },
     clientInfo: { name: 'Visual Studio Code', version: '1.151.1' },
@@ -175,6 +199,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
       'https://github.com/microsoft/vscode/blob/main/src/vs/workbench/contrib/mcp/common/mcpServerRequestHandler.ts',
       'https://github.com/microsoft/vscode/blob/main/src/vs/platform/mcp/common/modelContextProtocol.ts',
       'https://github.com/microsoft/vscode/blob/main/src/vs/workbench/api/browser/mainThreadAuthentication.ts',
+      'https://github.com/microsoft/vscode/blob/main/src/vs/workbench/api/common/extHostAuthentication.ts',
     ],
     lastChecked: '2026-12-23',
     inferred: {},
@@ -190,6 +215,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     cimdAuth: ['none'],
     protocolVersion: '2025-06-18', // 2026-07-28 is behind the feature flag mcp_2026_07_28, off by default
     opens: { first: 'initialize', modernOnly: 'fails' },
+    typedClient: { where: 'with codex mcp add --oauth-client-id <id> --oauth-client-secret "$MCP_CLIENT_SECRET"', secret: 'codex' },
     clientInfo: { name: 'codex-mcp-client', version: '0.180.0' },
     legacySse: 'no',
     oauthTimeoutMs: 30_000,
@@ -198,6 +224,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
       'https://learn.chatgpt.com/docs/extend/mcp',
       'https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/rmcp-client/src',
       'https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/codex-mcp/src/rmcp_client.rs',
+      'https://github.com/modelcontextprotocol/rust-sdk/blob/3a03a84/crates/rmcp/src/transport/auth.rs',
     ],
     lastChecked: '2026-12-23',
     inferred: {},
@@ -271,4 +298,20 @@ export function codexAcceptsEndpoints(as: Record<string, unknown>): boolean {
   const authorize = new URL(String(as.authorization_endpoint)).origin;
   const token = new URL(String(as.token_endpoint)).origin;
   return authorize === issuer.origin || authorize === token || CODEX_EXCEPTIONS.some(([i, a, t]) => issuer.toString() === i && authorize === a && token === t);
+}
+
+/** The callback a person allowed for a typed client ID, with a port filled in, if this host can use it. */
+export function typedCallback(host: HostProfile, uri: string): string | undefined {
+  if (!URL.canParse(uri)) return undefined;
+  const u = new URL(uri);
+  const patterns = [...host.redirectUris, ...(host.perServer ? [host.perServer.redirectUri] : [])];
+  const fits = patterns.some((p) => {
+    // A port cannot be parsed while it is a placeholder.
+    const want = new URL(p.replace('{port}', '1').replace('{callback_id}', 'ID'));
+    const path = want.pathname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace('ID', '[\\w-]+');
+    return u.protocol === want.protocol && u.hostname === want.hostname && (p.includes('{port}') || u.port === want.port) && new RegExp(`^${path}$`).test(u.pathname);
+  });
+  if (!fits || u.search || u.hash || u.username) return undefined;
+  if (!u.port && patterns.some((p) => p.includes('{port}'))) u.port = '3118';
+  return u.toString();
 }

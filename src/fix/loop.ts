@@ -1,5 +1,6 @@
 // The guided loop: show the first problem and its fix, wait for the change,
 // check again, and go on until the host can connect.
+import { SECRET_ENV } from '../check/client.ts';
 import type { Finding, Report } from '../check/run.ts';
 import { HOSTS, type HostId } from '../hosts.ts';
 import { redactText } from '../share.ts';
@@ -40,6 +41,7 @@ export function formatRecipe(r: Recipe): string {
 }
 
 function problem(f: Finding, recipes: Recipe[]): string {
+  if (f.status === 'need') return `\n${f.summary}\n\n${wrap(f.why!, '  ')}\n\nWhat to do${recipes.length > 1 ? ' (one of these)' : ''}:\n\n${recipes.map(formatRecipe).join('\n')}\n`;
   return `\nProblem: ${f.summary}\n\n${f.why ? wrap(f.why, '  ') + '\n\n' : ''}How to fix it${recipes.length > 1 ? ' (use the one that matches your setup)' : ''}:\n\n${recipes.map(formatRecipe).join('\n')}\n`;
 }
 
@@ -108,10 +110,14 @@ export async function fixLoop(o: FixOptions): Promise<number> {
     if (same) o.write('\nStill the same problem. Is the change saved, deployed and running at this address? Settings on a CDN or firewall can take a minute.\n');
     if (!same || before!.summary !== last.summary) o.write(problem(last, recipes));
     before = last;
+    if (last.status === 'need') o.write(`When you have the client ID, test it (set ${SECRET_ENV} first if it has a secret):\n\n  npx mcp-connect-check fix ${o.url}${o.host === 'claude' ? '' : ` --host ${o.host}`} --client-id <id>\n\n`);
     if (!o.ask) return 1;
 
-    const a = (await o.ask(`[Enter] check again   ${o.agent ? '[a] let Claude Code fix it in this folder   ' : ''}[p] show a prompt for a coding agent   [q] quit: `)).trim().toLowerCase();
+    // A client is created by a person at the sign-in server: there is no code to change.
+    const forAgent = last.status !== 'need';
+    const a = (await o.ask(`[Enter] check again   ${o.agent && forAgent ? '[a] let Claude Code fix it in this folder   ' : ''}${forAgent ? '[p] show a prompt for a coding agent   ' : ''}[q] quit: `)).trim().toLowerCase();
     if (a.startsWith('q')) return 1;
+    if (!forAgent) continue;
     if (a.startsWith('a') && o.agent) await o.agent(agentPrompt(r, recipes));
     else if (a.startsWith('p')) {
       o.write(`\n${agentPrompt(r, recipes)}`);

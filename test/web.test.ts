@@ -306,7 +306,7 @@ test('a command to copy cannot carry a second one', () => {
 });
 
 /** What only shows after sign-in, which this page never does. */
-const AFTER_SIGN_IN = new Set<Cause>(['registration-error', 'redirect-refused', 'loopback-refused', 'authorize-error', 'token-form', 'token-error', 'no-refresh', 'refresh-refused', 'token-refused', 'blocked-after-sign-in']);
+const AFTER_SIGN_IN = new Set<Cause>(['registration-error', 'redirect-refused', 'loopback-refused', 'authorize-error', 'token-form', 'token-error', 'no-refresh', 'refresh-refused', 'token-refused', 'blocked-after-sign-in', 'client-refused', 'client-grant']);
 const report = (f: Partial<Finding>, r: Partial<Report> = {}): Report => ({
   url: 'https://site.example/mcp',
   host: 'claude',
@@ -317,7 +317,8 @@ const report = (f: Partial<Finding>, r: Partial<Report> = {}): Report => ({
   ...r,
 });
 const view = (r: Report) => resultView(r, r.url, false);
-const JARGON = /OAuth(?!,)|user.agent|\bedge\b|metadata|WWW-Authenticate|JSON|\bRFC\b|\bWAF\b|well-known\/|\b40[134]\b|initialize|tools\/list/i;
+// "OAuth client" in quotes is what Claude's own field is called.
+const JARGON = /(?<!")OAuth(?!,)|user.agent|\bedge\b|metadata|WWW-Authenticate|JSON|\bRFC\b|\bWAF\b|well-known\/|\b40[134]\b|initialize|tools\/list/i;
 
 test('every cause the page can find has plain words, who has to act, and what to do', () => {
   for (const cause of CAUSES.filter((c) => !AFTER_SIGN_IN.has(c))) {
@@ -357,6 +358,16 @@ test('a server fault is not called a wrong address, and a block elsewhere names 
   assert.match(a.who, /sign-in service/);
   assert.match(a.letter!.text, /https:\/\/login\.example\//);
   assert.doesNotMatch(a.letter!.text, /everything under/);
+});
+
+test('a server that needs a client ID is not called broken, and says which callback to enter', () => {
+  const need = (host: 'claude' | 'chatgpt', redirectUri: string) => view(report({ step: 'register', status: 'need', cause: 'needs-client-id' }, { host, verdict: 'needs-client-id', facts: { headers: {}, redirectUri } }));
+  const r = need('claude', 'https://claude.ai/api/mcp/auth_callback');
+  assert.match(r.lead, /Nothing is broken/);
+  assert.deepEqual(r.causes, ['needs-client-id']);
+  assert.match(r.problem!.steps.join(' '), /enter https:\/\/claude\.ai\/api\/mcp\/auth_callback\./);
+  assert.match(r.next!.command!, /--client-id YOUR_CLIENT_ID --login/);
+  assert.match(need('chatgpt', 'https://chatgpt.com/connector/oauth/{callback_id}').problem!.letter!.text, /the one that ChatGPT shows for your server/);
 });
 
 test('a message to send holds no secrets', () => {

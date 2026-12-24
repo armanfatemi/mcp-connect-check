@@ -3,7 +3,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline/promises';
 import { parseArgs } from 'node:util';
-import { HOSTS, type HostId } from './hosts.ts';
+import { HOSTS, typedCallback, type HostId } from './hosts.ts';
+import { SECRET_ENV, type ManualClient } from './check/client.ts';
 import { runCheck, type Report } from './check/run.ts';
 import { explain } from './explain.ts';
 import { fixLoop } from './fix/loop.ts';
@@ -32,6 +33,11 @@ Check options:
                     "all" checks every host and prints one line each
   --login           Sign in through your browser, to test the steps after sign-in.
                     Tools are listed, never called. Tokens stay in memory.
+  --client-id <id>  Test a client that you registered by hand, as if you had typed
+                    its ID into the host. Nothing is registered. Its secret is
+                    read from the environment variable MCP_CLIENT_SECRET only
+  --callback <url>  With --client-id: the exact callback you allowed, if the host
+                    shows its own (ChatGPT) or you chose the port (Claude Code)
   --from-cloud      Also test the connection from Google Cloud, the network Claude
                     uses. Sends your server's hostname to globalping.io
   --report <file>   Write a report to share (.md or .html), with secrets removed
@@ -81,7 +87,7 @@ function claudeCode(prompt: string): Promise<void> {
   });
 }
 
-async function runFix(entered: string | undefined, host: HostId, timeoutMs: number, allowLocal: boolean): Promise<number> {
+async function runFix(entered: string | undefined, host: HostId, timeoutMs: number, allowLocal: boolean, client?: ManualClient): Promise<number> {
   const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
   const url = (entered ?? (tty ? await ask('Address of your MCP server: ') : '')).trim();
   if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) {
@@ -92,7 +98,7 @@ async function runFix(entered: string | undefined, host: HostId, timeoutMs: numb
   return fixLoop({
     url,
     host,
-    check: (login) => runCheck(url, { host, timeoutMs, allowLocal, login: login ? terminalLogin() : undefined }),
+    check: (login) => runCheck(url, { host, timeoutMs, allowLocal, client, login: login ? terminalLogin() : undefined }),
     stack: (r) => detectStack(r, process.cwd()),
     write: (s) => void process.stdout.write(s),
     ask: tty ? ask : undefined,
@@ -118,13 +124,28 @@ async function runWeb(port: number, listen: string, publicUrl: string | undefine
   }
 }
 
+/** Read once and taken out of the environment, so that the browser and the coding agent this starts do not get it. */
+function takeSecret(): string | undefined {
+  const secret = process.env[SECRET_ENV]?.trim();
+  delete process.env[SECRET_ENV];
+  return secret || undefined;
+}
+
 async function main(argv: string[]): Promise<number> {
+  const secret = takeSecret();
+  // Before parseArgs, whose error could repeat what was typed.
+  if (argv.some((a) => /^--[\w-]*secret/i.test(a))) {
+    process.stderr.write(`There is no flag for the client secret, because it would stay in your shell history and show in process lists.\nSet it as the environment variable ${SECRET_ENV} instead. If the one you just typed is real, replace it.\n`);
+    return 2;
+  }
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
     options: {
       host: { type: 'string', default: 'claude' },
       login: { type: 'boolean', default: false },
+      'client-id': { type: 'string' },
+      callback: { type: 'string' },
       'from-cloud': { type: 'boolean', default: false },
       report: { type: 'string' },
       json: { type: 'boolean', default: false },
@@ -178,12 +199,20 @@ async function main(argv: string[]): Promise<number> {
   const all = values.host === 'all';
   if (!all && !Object.hasOwn(HOSTS, values.host!)) return usage(`Unknown host "${values.host}". Choose one of: ${Object.keys(HOSTS).join(', ')}, all`);
   const hosts = all ? (Object.keys(HOSTS) as HostId[]) : [values.host as HostId];
-  if (values.login && values['no-register']) return usage('--login needs registration, so it cannot be used with --no-register.');
+  const id = values['client-id']?.trim();
+  if (id === '') return usage('--client-id needs the client ID.');
+  if (values.callback !== undefined) {
+    if (!id) return usage('--callback is for a client you registered by hand, so it needs --client-id.');
+    if (all) return usage('--callback belongs to one host, so it cannot be used with --host all.');
+    if (!typedCallback(HOSTS[hosts[0]], values.callback)) return usage(`${HOSTS[hosts[0]].short} never uses that callback. It uses: ${[...HOSTS[hosts[0]].redirectUris, HOSTS[hosts[0]].perServer?.redirectUri].filter(Boolean).join(', ')}`);
+  }
+  const client: ManualClient | undefined = id ? { id, secret, redirectUri: values.callback } : undefined;
+  if (values.login && values['no-register'] && !client) return usage('--login needs registration, so it cannot be used with --no-register.');
   if (values.login && all) return usage('--login works with one host at a time.');
   if (values.report && !/\.(md|html)$/.test(values.report)) return usage('--report needs a file name ending in .md or .html.');
   if (positionals[0] === 'fix') {
     if (all) return usage('fix works with one host at a time.');
-    return runFix(positionals[1], hosts[0], Number(values.timeout), values['allow-local']);
+    return runFix(positionals[1], hosts[0], Number(values.timeout), values['allow-local'], client);
   }
   let url: URL;
   try {
@@ -200,6 +229,7 @@ async function main(argv: string[]): Promise<number> {
         timeoutMs: Number(values.timeout),
         allowLocal: values['allow-local'],
         noRegister: values['no-register'],
+        client,
         login: values.login ? terminalLogin() : undefined,
         cloud: values['from-cloud'] ? {} : undefined,
       }),
@@ -209,7 +239,8 @@ async function main(argv: string[]): Promise<number> {
   const text = all ? formatSummary(reports) : formatText(reports[0], values.verbose);
   process.stdout.write((values.json ? JSON.stringify(all ? reports : reports[0], null, 2) : text) + '\n');
   if (values.report) process.stderr.write(`Report written to ${values.report}. Read it through before you share it.\n`);
-  return reports.some((r) => r.verdict === 'fail') ? 1 : 0;
+  // A missing client ID counts too: the host cannot connect as things are, and scripts ask exactly that.
+  return reports.some((r) => r.verdict === 'fail' || r.verdict === 'needs-client-id') ? 1 : 0;
 }
 
 main(process.argv.slice(2)).then(

@@ -99,7 +99,7 @@ function advice(a: Advice, problem: boolean): HTMLElement {
   );
 }
 
-const MARK: Record<StepView['status'], string> = { pass: 'Works', fail: 'Problem', warn: 'Could be better', skip: 'Not needed', stop: 'Not tested' };
+const MARK: Record<StepView['status'], string> = { pass: 'Works', fail: 'Problem', warn: 'Could be better', skip: 'Not needed', stop: 'Not tested', need: 'Needs a client ID' };
 
 function stepRow(s: StepView): HTMLElement {
   const mark = s.status === 'skip' && s.summary !== 'No sign-in required.' ? 'Not tested' : MARK[s.status];
@@ -154,6 +154,7 @@ function compared(r: Result): Child[] {
   const saw = `You saw "${chosen.querySelector('h2')!.textContent}". `;
   const causes = [...chosen.querySelectorAll<HTMLElement>('[data-finds]')];
   const fits = causes.some((li) => r.causes.some((c) => li.dataset.finds!.split(' ').includes(c)));
+  if (r.verdict === 'needs-client-id' && fits) return [el('p', '', `${saw}That is what it means here.`)];
   if (r.problem) return [el('p', '', `${saw}${fits ? 'This is one of its known causes.' : 'This is not one of its usual causes, but it does stop the connection.'} Check again when it is fixed, because there can be a second problem.`)];
   if (fits) return [el('p', '', `${saw}One of its known causes is below, under "Works, but worth fixing".`)];
   const left = causes.filter((li) => !li.dataset.finds).map((li) => el('li', '', li.querySelector('p')!.textContent!));
@@ -197,7 +198,7 @@ function verdict(r: Result): HTMLElement {
         !!next.command &&
           fold(
             'For a developer: test the sign-in in a terminal',
-            el('p', '', 'This needs Node.js 22.18 or later. It registers a test app at the sign-in service and opens the sign-in page in your browser.'),
+            el('p', '', `This needs Node.js 22.18 or later. It ${r.verdict === 'needs-client-id' ? 'uses the client ID you put in place of YOUR_CLIENT_ID,' : 'registers a test app at the sign-in service'} and opens the sign-in page in your browser.${r.verdict === 'needs-client-id' ? ' If there is a secret, set the environment variable MCP_CLIENT_SECRET first. Never enter a secret on this page.' : ''}`),
             code(next.command, 'the command'),
           ),
       ),
@@ -246,7 +247,7 @@ async function check(): Promise<void> {
       if (next) progress.textContent = `Checking: ${next}`;
     } else {
       steps?.end();
-      line.dataset.state = m.type === 'error' ? 'idle' : { fail: 'cut', pass: 'whole', stopped: 'partial' }[m.result.verdict];
+      line.dataset.state = m.type === 'error' ? 'idle' : { fail: 'cut', pass: 'whole', stopped: 'partial', 'needs-client-id': 'partial' }[m.result.verdict];
       show(m.type === 'done' ? verdict(m.result) : el('section', 'verdict', el('h2', '', m.title), el('p', '', m.text), !!m.command && code(m.command, 'the command')));
       return;
     }

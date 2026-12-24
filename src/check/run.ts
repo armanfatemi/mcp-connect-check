@@ -2,7 +2,7 @@
 // at the first step that fails.
 import { createHash, randomBytes } from 'node:crypto';
 import net from 'node:net';
-import { ANTHROPIC_EGRESS, HOSTS, callbackFor, codexAcceptsEndpoints, loopbackVariants, type Callback, type HostId, type HostProfile } from '../hosts.ts';
+import { ANTHROPIC_EGRESS, HOSTS, callbackFor, codexAcceptsEndpoints, loopbackVariants, typedCallback, type Callback, type HostId, type HostProfile } from '../hosts.ts';
 import { NO_PUBLIC_ADDRESS } from './guard.ts';
 import {
   BROWSER_UA,
@@ -26,11 +26,13 @@ import {
   type HttpResult,
   type RpcMessage,
 } from './http.ts';
+import { SECRET_ENV, clientAuth, explainRefusal, googleError, isJwt, isMicrosoft, providerName, safeForSecret, scrubber, type ManualClient, type Refusal } from './client.ts';
 import { CLOUD_FIX, cloudFinding, cloudReach, type CloudOptions } from './cloud.ts';
 import { isLoopback, listenForCallback, parsePasted, type LoginOptions } from '../login.ts';
 import { DOCS, SOURCES, type SourceKey } from './sources.ts';
 
-export type Status = 'pass' | 'fail' | 'warn' | 'skip' | 'stop';
+/** need: nothing is broken, but the host cannot connect until a person enters a client ID. */
+export type Status = 'pass' | 'fail' | 'warn' | 'skip' | 'stop' | 'need';
 
 export const STEP_IDS = [
   'reach',
@@ -80,6 +82,9 @@ export const CAUSES = [
   'no-pkce',
   'scopes',
   'no-registration',
+  'needs-client-id',
+  'client-refused',
+  'client-grant',
   'registration-error',
   'redirect-refused',
   'loopback-refused',
@@ -100,7 +105,7 @@ export type StepId = (typeof STEP_IDS)[number];
 export interface Finding {
   step: StepId;
   status: Status;
-  /** Set on failures, and on warnings that have a recipe. */
+  /** Set on failures, on 'need', and on warnings that have a recipe. */
   cause?: Cause;
   /** Whose bot check answered, for cause 'bot-challenge'. */
   challenge?: ChallengeVendor;
@@ -121,7 +126,7 @@ export interface Report {
   url: string;
   host: HostId;
   hostName: string;
-  verdict: 'fail' | 'pass' | 'stopped';
+  verdict: 'fail' | 'pass' | 'stopped' | 'needs-client-id';
   failedStep?: StepId;
   findings: Finding[];
   notes: string[];
@@ -136,6 +141,8 @@ export interface CheckOptions {
   allowLocal?: boolean;
   /** Skip dynamic client registration (it creates a client on your server). */
   noRegister?: boolean;
+  /** Use a client that was registered by hand, as a host does when a person types its ID in. Nothing is registered then. */
+  client?: ManualClient;
   /** Let a person sign in when the server shows a sign-in page. */
   login?: LoginOptions;
   /** Also test from cloud networks through Globalping (sends the hostname to it). */
@@ -161,7 +168,12 @@ interface Ctx {
   as?: Record<string, unknown>;
   asUrl?: string;
   clientId?: string;
-  clientMode?: 'cimd' | 'dcr';
+  clientMode?: 'cimd' | 'dcr' | 'manual';
+  client?: ManualClient;
+  /** Takes the client secret out of text. */
+  scrub: (text: string) => string;
+  /** The scope asked for at the authorization endpoint. */
+  scope?: string;
   /** What the host uses with this server; `redirectUri` can differ during --login. */
   callback?: Callback;
   redirectUri?: string;
@@ -1369,7 +1381,15 @@ async function stepRegister(c: Ctx): Promise<Finding> {
   const cimd = as.client_id_metadata_document_supported === true;
   const methods = Array.isArray(as.token_endpoint_auth_methods_supported) ? (as.token_endpoint_auth_methods_supported as string[]) : ['client_secret_basic'];
   const reg = typeof as.registration_endpoint === 'string' ? as.registration_endpoint : undefined;
-  const { cimdAuth } = c.host;
+  const { cimdAuth, typedClient } = c.host;
+  if (c.client && !typedClient) c.notes.push(`${c.host.short} has no field for a client ID, so the one you gave was not used.`);
+  else if (c.client) {
+    c.clientMode = 'manual';
+    c.clientId = c.client.id;
+    const own = c.client.redirectUri && typedCallback(c.host, c.client.redirectUri);
+    if (own) Object.assign(callback, { redirectUri: own, shown: own, madeUpId: false });
+    return { step, status: 'pass', summary: `Using the client ID you gave, as ${c.host.short} does with one that is typed in. Nothing is registered.` };
+  }
   const hostCimd = !!callback.cimdClientId && cimd && (!cimdAuth || cimdAuth.some((m) => methods.includes(m)));
   if (hostCimd) {
     c.clientMode = 'cimd';
@@ -1383,23 +1403,52 @@ async function stepRegister(c: Ctx): Promise<Finding> {
     const note = cimd && c.host.cimdClientId ? ' (CIMD is advertised, but without "none" in token_endpoint_auth_methods_supported, so the host falls back to DCR)' : '';
     return { step, status: 'pass', summary: `Dynamic client registration available at ${reg}${note}.` };
   }
+  const cimdUnusable = cimd && !!callback.cimdClientId;
+  if (typedClient && !cimdUnusable) return needsClientId(c, 'offers no way to register', [`metadata from ${c.asUrl}`]);
   return {
     step,
     status: 'fail',
     cause: 'no-registration',
-    summary: cimd
+    summary: cimdUnusable
       ? 'CIMD is advertised but token_endpoint_auth_methods_supported lacks "none", and there is no registration_endpoint.'
-      : `The authorization server offers no way for ${c.host.short} to register itself: no registration_endpoint and no client ID metadata document support. Connecting works only with a client ID typed in by hand.`,
-    why:
-      c.host.id === 'claude'
-        ? 'Claude needs DCR, CIMD (with "none" listed), or a client ID the user types in by hand. (A connector in Claude\'s directory can also use a client Anthropic holds, which this check cannot see.) Without them it shows "Couldn\'t register with <server>\'s sign-in service … or add an OAuth Client ID in the connector settings".'
-        : `${c.host.short} needs dynamic registration, a client ID metadata document, or a client ID the user configures by hand.`,
-    fix: 'Add a registration_endpoint (RFC 7591), or set "client_id_metadata_document_supported": true with "none" in token_endpoint_auth_methods_supported. If you mean users to bring a client ID, this is expected: tell them how to get one and which redirect URI to allow.',
+      : `The authorization server offers no way for ${c.host.short} to register itself: no registration_endpoint and no client ID metadata document support. It has no field for a client ID either, so it cannot connect.`,
+    why: `${c.host.short} needs dynamic registration, a client ID metadata document${typedClient ? ', or a client ID the user types in by hand' : ''}.`,
+    fix: `Add a registration_endpoint (RFC 7591), or set "client_id_metadata_document_supported": true with "none" in token_endpoint_auth_methods_supported.${typedClient ? ` If you mean users to bring a client ID, test one with --client-id.` : ''}`,
     hosts: ALL_HOSTS,
     sources: src('cannotRegister', 'pathSpecificPrm'),
     docs: [DOCS.claudeAuth, DOCS.claudeTroubleshooting],
     evidence: [`metadata from ${c.asUrl}`],
   };
+}
+
+/** The server is fine, but the host cannot register itself there. Not a failure: many sign-in servers want it this way. */
+function needsClientId(c: Ctx, how: string, evidence: string[]): Finding {
+  const provider = providerName(c.as!.issuer);
+  const { shown, madeUpId } = c.callback!;
+  const { short, typedClient } = c.host;
+  const callback = madeUpId ? `the callback address that ${short} shows for your server` : concreteCallback(c, shown);
+  return {
+    step: 'register',
+    status: 'need',
+    cause: 'needs-client-id',
+    summary: `This server needs a client ID: ${provider} ${how}, so ${short} cannot connect until someone enters one.`,
+    why: `Nothing is broken up to this step, and many sign-in servers want it this way.${
+      c.host.id === 'claude'
+        ? ' Without a client ID, Claude shows "Couldn\'t register with <server>\'s sign-in service … or add an OAuth Client ID in the connector settings". (A connector in Claude\'s directory can also use a client Anthropic holds, which this check cannot see.)'
+        : ''
+    }`,
+    fix: `Create a client at ${provider}, allow ${callback} as its callback (redirect URI), and enter its client ID, and its secret if it has one, in ${short} ${typedClient!.where}. Then test it with --client-id <id> --login. To let hosts connect by themselves instead, add a registration_endpoint (RFC 7591) or support client ID metadata documents.`,
+    hosts: [c.host.id],
+    sources: src('cannotRegister', 'pathSpecificPrm', ...(provider === 'Salesforce' ? (['salesforceClosed'] as const) : [])),
+    docs: [...(c.host.id.startsWith('claude') ? [DOCS.claudeAuth, DOCS.claudeAddUnlisted] : [c.host.docs[0]])],
+    evidence,
+  };
+}
+
+/** A callback for people to allow: without our own port where the host picks one. */
+function concreteCallback(c: Ctx, shown: string): string {
+  if (!c.host.redirectUris[0].includes('{port}')) return shown;
+  return `${shown.replace(':3118', '')} (${c.host.id === 'claude-code' ? 'with the port you pass as --callback-port' : 'with any port'})`;
 }
 
 async function registerWith(c: Ctx, redirect: string): Promise<{ r: HttpResult; body?: Record<string, unknown> }> {
@@ -1423,11 +1472,20 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
   const step: StepId = 'redirect';
   const primary = c.callback!.redirectUri;
   c.redirectUri = primary;
-  if (c.clientMode === 'cimd') {
+  if (c.clientMode === 'manual' && c.callback!.madeUpId) {
+    return {
+      step,
+      status: 'stop',
+      summary: `${c.host.short} uses a callback of its own for each server, and only ${c.host.short} shows it. The client was not tested.`,
+      why: `Your client allows that one address (${c.callback!.shown}). A made-up one would be refused and tell you nothing.`,
+      fix: `Copy the callback from your server's page in ${c.host.short}, and run again with --callback <address>.`,
+    };
+  }
+  if (c.clientMode === 'cimd' || c.clientMode === 'manual') {
     // No registration call: the redirect is first judged at the authorization endpoint.
     const a = await authorizeRequest(c);
     c.authorizeResult = a;
-    if (a.step === 'redirect') return a;
+    if (a.step === 'redirect' || a.cause === 'client-refused') return a;
     return {
       step,
       status: 'pass',
@@ -1442,15 +1500,17 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
   }
   const evidence: string[] = [];
   const variants = loopbackVariants(primary);
-  const results: { uri: string; ok: boolean; detail: string }[] = [];
+  const results: { uri: string; ok: boolean; closed: boolean; detail: string }[] = [];
   for (const v of variants) {
     const { r, body } = await registerWith(c, v);
     const ok = (r.status === 200 || r.status === 201) && typeof body?.client_id === 'string';
     evidence.push(`POST ${String(c.as!.registration_endpoint)} redirect_uris=[${v}]: ${describe(r)}`);
-    results.push({ uri: v, ok, detail: ok ? 'accepted' : String(body?.error_description ?? body?.error ?? `HTTP ${r.status}`) });
+    results.push({ uri: v, ok, closed: r.status === 401 && (typeof body?.error === 'string' || r.headers.has('www-authenticate')), detail: ok ? 'accepted' : String(body?.error_description ?? body?.error ?? `HTTP ${r.status}`) });
     if (ok && v === primary) c.clientId = String(body!.client_id);
   }
   const own = results.find((x) => x.uri === primary)!;
+  // RFC 7591: 401 means that registration needs a token from the operator. Salesforce answers this way.
+  if (c.host.typedClient && results.every((x) => x.closed)) return needsClientId(c, 'does not let just anyone register', evidence);
   if (!own.ok) {
     const redirectError = /redirect/i.test(own.detail);
     const other = results.find((x) => x.uri !== primary && x.ok);
@@ -1507,6 +1567,7 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
 /** Which redirect URI the host sends, and why it is this one. */
 function redirectUse(c: Ctx): string {
   const { shown, madeUpId } = c.callback!;
+  if (c.client?.redirectUri) return `This is the callback you gave with --callback.`;
   if (!c.host.perServer || shown === c.host.redirectUris[0]) return `${c.host.short} always sends ${c.redirectUri}.`;
   if (!madeUpId) return `${c.host.short} sends ${c.redirectUri} to this server.`;
   return `${c.host.short} sends ${shown}, with an ID of its own for each server, because your authorization server does not identify itself in its answers (RFC 9207). This check used a made-up ID. If you allowed the exact address that ${c.host.short} shows for your server, ignore this. Servers published before these IDs keep ${c.host.redirectUris[0]}.`;
@@ -1546,7 +1607,7 @@ async function signIn(c: Ctx, login: LoginOptions): Promise<Finding> {
           fix: `Close the program using that port (often ${c.host.short} itself) and run again.`,
         };
       }
-    } else if (typeof c.as!.registration_endpoint === 'string') {
+    } else if (c.clientMode !== 'manual' && typeof c.as!.registration_endpoint === 'string') {
       // The host's own callback was already tested. Sign in with a loopback one, which can be received here.
       const l = await listenForCallback('http://localhost:0/callback');
       const { r, body } = await registerWith(c, l.redirectUri);
@@ -1591,6 +1652,11 @@ async function signIn(c: Ctx, login: LoginOptions): Promise<Finding> {
 /** Best effort: do not leave a person's tokens behind. */
 async function revokeIssued(c: Ctx): Promise<void> {
   if (!c.issued.length) return;
+  if (c.clientMode === 'manual') {
+    // The host uses the same client. Some servers end the whole grant, and with it a connection that works.
+    c.notes.push(`The tokens from your sign-in were kept in memory only and not revoked, because that could end a connection ${c.host.short} already has with this client.`);
+    return;
+  }
   const endpoint = c.as?.revocation_endpoint;
   let ok = typeof endpoint === 'string';
   if (typeof endpoint === 'string') {
@@ -1628,10 +1694,39 @@ function authorizeUrl(c: Ctx): { url: URL; state: string; shown: string } {
   a.searchParams.set('code_challenge', challenge);
   a.searchParams.set('code_challenge_method', 'S256');
   a.searchParams.set('state', state);
-  a.searchParams.set('resource', c.resource);
+  if (resourceParam(c).resource) a.searchParams.set('resource', c.resource);
+  c.scope = scope;
   if (scope) a.searchParams.set('scope', scope);
   const shown = a.toString().replace(/code_challenge=[^&]+/, 'code_challenge=…').replace(/state=[^&]+/, 'state=…');
   return { url: a, state, shown };
+}
+
+/** VS Code leaves `resource` out for Microsoft's sign-in servers, and relies on the scope. */
+function resourceParam(c: Ctx): Record<string, string> {
+  const microsoft = c.host.id === 'vscode' && isMicrosoft(c.as!.token_endpoint);
+  return microsoft ? {} : { resource: c.resource };
+}
+
+/** For a client registered by hand: say what the sign-in server's error means. */
+function clientRefused(c: Ctx, step: StepId, what: string, error: string, description: string, evidence: string[]): Finding | undefined {
+  if (c.clientMode !== 'manual') return undefined;
+  const r: Refusal | undefined = explainRefusal({ error, description, host: c.host, as: c.as!, client: c.client!, redirectUri: c.redirectUri! });
+  if (!r) return undefined;
+  // No secret is sent to the sign-in page, so there it can only be about the ID.
+  if (step === 'authorize' && r.cause === 'client-refused' && !/AADSTS/.test(description)) return clientUnknown(c, error, description || error, evidence);
+  const said = [error, description.replace(/\s+/g, ' ').slice(0, 300)].filter(Boolean).join(': ');
+  return {
+    step: r.cause === 'redirect-refused' ? 'redirect' : step,
+    status: 'fail',
+    cause: r.cause,
+    summary: `${what}: ${r.what}.`,
+    why: r.why,
+    fix: r.fix,
+    hosts: [c.host.id],
+    sources: r.sources && src(...r.sources),
+    docs: r.docs,
+    evidence: [...evidence, `The sign-in server said: ${said}`],
+  };
 }
 
 /** Judge the authorization response, and keep its code. */
@@ -1640,6 +1735,8 @@ function readCallback(c: Ctx, back: URL, state: string, evidence: string[]): Fin
   const e = back.searchParams.get('error');
   if (e) {
     const d = back.searchParams.get('error_description') ?? '';
+    const known = clientRefused(c, step, 'Sign-in failed', e, d, evidence);
+    if (known) return known;
     if (e === 'invalid_scope') return scopesRefused(c, d || e, evidence);
     return {
       step: /redirect/i.test(d) ? 'redirect' : step,
@@ -1686,6 +1783,9 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
     if (back.toString().startsWith(c.redirectUri!) || (back.origin + back.pathname) === c.redirectUri) {
       return readCallback(c, back, state, evidence);
     }
+    const packed = googleError(back);
+    const refused = packed && clientRefused(c, step, 'Sign-in failed', /[a-z]+_[a-z_]+/.exec(packed)?.[0] ?? '', packed, evidence);
+    if (refused) return refused;
     return {
       step,
       status: 'stop',
@@ -1696,6 +1796,13 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
     };
   }
   const visible = /html/i.test(r.contentType) ? pageText(r.text) : r.text;
+  if (c.clientMode === 'manual') {
+    // Entra writes its error into a script on the page. An unknown client ID has no callback to be sent back to.
+    const error = tryJson(r.text)?.error;
+    const said = /AADSTS\d+:[^"<\\]*/.exec(r.text)?.[0] ?? /[^.]{0,150}\b(invalid[_ ]client|(unknown|unregistered|invalid) client|client[^.]{0,40}(not found|not registered|does not exist|unknown))[^.]{0,150}/i.exec(visible)?.[0];
+    const known = said && clientUnknown(c, String(error ?? ''), said.trim().slice(0, 300), evidence);
+    if (known) return known;
+  }
   if (REDIRECT_ERROR.test(visible)) {
     const m = REDIRECT_ERROR.exec(visible)!;
     const around = visible.slice(Math.max(0, m.index - 60), m.index + m[0].length + 60).trim();
@@ -1752,21 +1859,44 @@ async function authorizeRequest(c: Ctx): Promise<Finding> {
   };
 }
 
+/** The authorization endpoint does not know the client. No secret was sent there, so this is about the ID. */
+function clientUnknown(c: Ctx, error: string, said: string, evidence: string[]): Finding | undefined {
+  if (REDIRECT_ERROR.test(said)) return undefined;
+  if (/AADSTS/.test(said)) return clientRefused(c, 'authorize', 'Sign-in failed', error, said, evidence);
+  return {
+    step: 'authorize',
+    status: 'fail',
+    cause: 'client-refused',
+    summary: `${providerName(c.as!.issuer)} does not know the client ID ${c.clientId}.`,
+    fix: `Copy the client ID again from the client's settings at ${providerName(c.as!.issuer)}, and enter it in ${c.host.short} ${c.host.typedClient!.where}.`,
+    hosts: [c.host.id],
+    docs: [DOCS.rfc6749Errors],
+    evidence: [...evidence, `The sign-in server said: ${said}`],
+  };
+}
+
 async function tokenRequest(c: Ctx, params: Record<string, string>, hostTimeoutMs = 0): Promise<{ r: HttpResult; j?: Record<string, unknown> }> {
+  const auth = c.clientMode === 'manual' ? clientAuth(c.host, c.as!, c.client!) : { headers: {}, params: { client_id: c.clientId! } };
   const r = await request(String(c.as!.token_endpoint), {
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-    body: new URLSearchParams(params).toString(),
+    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json', ...auth.headers },
+    body: new URLSearchParams({ ...params, ...auth.params, ...resourceParam(c) }).toString(),
     userAgent: c.host.oauthUserAgent,
     timeoutMs: Math.max(c.timeoutMs, hostTimeoutMs), // never give up before the host does
   });
-  return { r, j: tryJson(r.text) };
+  const j = tryJson(r.text);
+  // Some servers repeat the request. Scrubbed before anything is cut short, which could leave half a secret behind.
+  const scrub = (t: string) => ['code', 'code_verifier', 'refresh_token'].reduce((s, k) => (params[k] ? s.replaceAll(params[k], `<${k}>`) : s), c.scrub(t));
+  for (const k of ['error', 'error_description', 'error_uri']) if (typeof j?.[k] === 'string') j[k] = scrub(j[k]);
+  return { r: { ...r, text: scrub(r.text) }, j };
 }
 
 function keepForRevocation(c: Ctx, tokens: Record<string, unknown>): void {
   if (!c.login) return;
   for (const k of ['refresh_token', 'access_token']) if (typeof tokens[k] === 'string') c.issued.push(tokens[k]);
 }
+
+const sentAs = (c: Ctx) => (c.clientMode === 'manual' ? `, client authentication ${clientAuth(c.host, c.as!, c.client!).method}` : '');
 
 async function stepToken(c: Ctx): Promise<Finding> {
   const step: StepId = 'token';
@@ -1779,15 +1909,17 @@ async function stepToken(c: Ctx): Promise<Finding> {
       docs: [DOCS.chatgptAuth],
     };
   }
+  const endpoint = new URL(String(c.as!.token_endpoint));
+  if (c.clientMode === 'manual' && c.client?.secret && !safeForSecret(endpoint, c.allowLocal)) {
+    return { step, status: 'fail', cause: 'server-metadata', summary: `The token endpoint ${endpoint} does not use https, so the client secret was not sent to it.`, fix: 'Serve the token endpoint over https.', hosts: ALL_HOSTS, docs: [DOCS.specAuth] };
+  }
   const { r, j } = await tokenRequest(c, {
     grant_type: 'authorization_code',
     code: c.code!,
     redirect_uri: c.redirectUri!,
-    client_id: c.clientId!,
     code_verifier: c.verifier!,
-    resource: c.resource,
   }, c.host.oauthTimeoutMs);
-  const evidence = [`POST ${String(c.as!.token_endpoint)} grant_type=authorization_code: HTTP ${r.status} in ${r.ms} ms`];
+  const evidence = [`POST ${endpoint} grant_type=authorization_code${sentAs(c)}: HTTP ${r.status} in ${r.ms} ms`];
   if (r.status === 415) {
     return {
       step,
@@ -1817,6 +1949,8 @@ async function stepToken(c: Ctx): Promise<Finding> {
     };
   }
   if (r.status !== 200 || typeof j?.access_token !== 'string') {
+    const known = clientRefused(c, step, 'Code exchange failed', String(j?.error ?? ''), String(j?.error_description ?? ''), evidence);
+    if (known) return known;
     return {
       step,
       status: 'fail',
@@ -1852,7 +1986,7 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
       cause: 'no-refresh',
       summary: `Access tokens expire after ${Math.round(exp / 60)} minutes and no refresh_token is issued.`,
       why: 'Without a refresh token the host cannot renew the connection silently. Users see "Connection expired" or "Reconnect" every time the token expires, and long tasks stop mid-way.',
-      fix: `Issue a refresh token to public clients (PKCE, no secret)${Array.isArray(grants) && !grants.includes('refresh_token') ? ', and list "refresh_token" in grant_types_supported' : ''}. Rotate it on each use. Some identity providers only issue one when the offline_access scope is requested.`,
+      fix: `Issue a refresh token to ${c.client?.secret ? 'this client' : 'public clients (PKCE, no secret)'}${Array.isArray(grants) && !grants.includes('refresh_token') ? ', and list "refresh_token" in grant_types_supported' : ''}. Rotate it on each use. Some identity providers only issue one when the offline_access scope is requested.`,
       hosts: ALL_HOSTS,
       sources: src('noRefresh', 'refreshDaily'),
       docs: [DOCS.claudeAuth, DOCS.cursorMcp],
@@ -1861,11 +1995,13 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
   const { r, j } = await tokenRequest(c, {
     grant_type: 'refresh_token',
     refresh_token: t.refresh_token,
-    client_id: c.clientId!,
-    resource: c.resource,
+    // VS Code names the scope for Microsoft's servers only. The other hosts are not known to send it.
+    ...(c.scope && !resourceParam(c).resource ? { scope: c.scope } : {}),
   }, c.host.refreshTimeoutMs);
-  const evidence = [`POST ${String(c.as!.token_endpoint)} grant_type=refresh_token: HTTP ${r.status} ${String(j?.error ?? '')}`];
+  const evidence = [`POST ${String(c.as!.token_endpoint)} grant_type=refresh_token${sentAs(c)}: HTTP ${r.status} ${String(j?.error ?? '')}`];
   if (r.status !== 200 || typeof j?.access_token !== 'string') {
+    const known = clientRefused(c, step, 'The refresh grant fails', String(j?.error ?? ''), String(j?.error_description ?? ''), evidence);
+    if (known) return known;
     return {
       step,
       status: 'fail',
@@ -1890,6 +2026,27 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
   return { step, status: 'pass', summary: `Refresh works${typeof j.refresh_token === 'string' ? ' and rotates the refresh token' : ''}.`, evidence };
 }
 
+/** 401 to a token that is not a JWT. Servers that check tokens on their own can read nothing else. */
+function opaqueRefused(c: Ctx, r: HttpResult, evidence: string[]): Finding {
+  const salesforce = providerName(c.as?.issuer) === 'Salesforce';
+  return {
+    step: 'initialize',
+    status: 'fail',
+    cause: 'token-refused',
+    summary: `Authenticated initialize failed: ${describe(r)}. The token is opaque, not a JWT.`,
+    why: salesforce
+      ? "Salesforce's MCP servers accept only JWT-based access tokens. The External Client App gives out opaque ones unless you change a setting."
+      : 'The server rejects the token it just issued. If it checks tokens as JWTs, it refuses every opaque one. Otherwise check the audience: the token must be accepted for the canonical MCP URL sent as resource.',
+    fix: salesforce
+      ? 'In the External Client App, open Settings > OAuth Settings > Security, tick "Issue JSON Web Token (JWT)-based access tokens for named users", save, then disconnect and connect again.'
+      : 'Let the sign-in server issue JWT access tokens, or let the MCP server ask the sign-in server about each token (introspection). If it already does, accept tokens whose audience is the canonical server URL (lowercase host, no trailing slash, no default port).',
+    hosts: ALL_HOSTS,
+    sources: src('salesforceJwt', 'salesforceJwtSetting'),
+    docs: salesforce ? [DOCS.salesforceApp] : [DOCS.claudeTroubleshooting],
+    evidence,
+  };
+}
+
 async function stepInitialize(c: Ctx): Promise<Finding> {
   const step: StepId = 'initialize';
   if (c.initResult) {
@@ -1903,6 +2060,7 @@ async function stepInitialize(c: Ctx): Promise<Finding> {
   if (vendor) return challenged(c, step, 'The first request after sign-in', r, vendor, evidence);
   if (r.status !== 200 || !msg?.result) {
     const blocked = looksBlocked(r);
+    if (r.status === 401 && !isJwt(c.accessToken ?? '')) return opaqueRefused(c, r, evidence);
     return {
       step,
       status: 'fail',
@@ -2097,6 +2255,21 @@ async function stepCapabilities(c: Ctx): Promise<Finding> {
   return { step, status: 'pass', summary: checks.length ? `Every advertised capability answers (${checks.map((x) => x[1]).join(', ')}).` : 'Only "tools" is advertised, and it works.', evidence };
 }
 
+/** What a run with a typed client ID did and did not show. */
+function typedClientNotes(c: Ctx, findings: Finding[]): void {
+  const { short, inferred } = c.host;
+  const last = findings.at(-1)!;
+  if (last.step === 'redirect' && last.status === 'stop') return;
+  c.notes.push(`This tested the client ID you gave here. What is saved in ${short} cannot be seen, so compare the client ID and the secret there.`);
+  if (last.step === 'authorize' && last.status === 'stop') {
+    c.notes.push('A wrong secret shows only after sign-in, and with some sign-in servers (GitHub, for example) a wrong client ID too.');
+  } else if (findings.some((f) => f.step === 'token') && last.cause !== 'server-metadata') {
+    const { method } = clientAuth(c.host, c.as!, c.client!);
+    if (!c.client!.secret) c.notes.push(`${SECRET_ENV} was not set, so no secret was sent.`);
+    else c.notes.push(`The secret was sent as ${method === 'none' ? 'nothing, because the server lists only "none"' : method}.${inferred.typedSecret ? ` ${short} does not document how it sends one: ${inferred.typedSecret}.` : ''}`);
+  }
+}
+
 // ---------------------------------------------------------------- runner
 
 export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise<Report> {
@@ -2113,15 +2286,19 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
     allowLocal: opts.allowLocal ?? false,
     noRegister: opts.noRegister ?? false,
     login: opts.login,
+    client: opts.client,
+    scrub: scrubber(opts.client),
     cloud: opts.cloud,
     issued: [],
     headers: {},
     notes: [],
   };
   const findings: Finding[] = [];
+  // Whatever a server sends back, the client secret goes no further than here.
+  const clean = (f: Finding): Finding => ({ ...f, summary: c.scrub(f.summary), why: f.why && c.scrub(f.why), fix: f.fix && c.scrub(f.fix), evidence: f.evidence?.map(c.scrub) });
   const add = (f: Finding) => {
-    findings.push(f);
-    opts.onFinding?.(f);
+    findings.push(clean(f));
+    opts.onFinding?.(findings.at(-1)!);
   };
   const authSteps = new Set<StepId>(['auth.challenge', 'auth.resource', 'auth.server', 'register', 'redirect', 'authorize', 'token', 'refresh']);
   const steps: [StepId, (c: Ctx) => Promise<Finding>][] = [
@@ -2149,7 +2326,7 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
       add({ step: id, status: 'skip', summary: 'No sign-in required.' });
       continue;
     }
-    if (id === 'redirect' && c.noRegister) {
+    if (id === 'redirect' && c.noRegister && c.clientMode !== 'manual') {
       verdict = 'stopped';
       add({
         step: 'redirect',
@@ -2178,11 +2355,16 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
       failedStep = f.step;
       break;
     }
+    if (f.status === 'need') {
+      verdict = 'needs-client-id';
+      break;
+    }
     if (f.status === 'stop') {
       verdict = 'stopped';
       break;
     }
   }
   await revokeIssued(c);
-  return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes, facts: { headers: c.headers, issuer: typeof c.as?.issuer === 'string' ? c.as.issuer : undefined, redirectUri: c.callback?.shown } };
+  if (c.clientMode === 'manual') typedClientNotes(c, findings);
+  return { url: url.toString(), host: host.id, hostName: host.name, verdict, failedStep, findings, notes: c.notes.map(c.scrub), facts: { headers: c.headers, issuer: typeof c.as?.issuer === 'string' ? c.as.issuer : undefined, redirectUri: c.callback?.shown } };
 }

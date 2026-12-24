@@ -84,6 +84,7 @@ const PLAIN_STATUS: Record<Status, string> = {
   warn: 'This works, but it could be better. The answer above says how.',
   skip: 'This was not tested.',
   stop: 'The check stops here.',
+  need: 'Nothing is broken here. The app needs something from you first. The answer above says what.',
 };
 
 export function stepView(f: Finding, host: HostId): StepView {
@@ -125,12 +126,25 @@ export function resultView(r: Report, entered: string, allowLocal: boolean): Res
   const common = {
     verdict: r.verdict,
     warnings: warned.map((f) => advice(f, r)),
-    causes: [...(r.verdict === 'fail' ? [problem] : []), ...warned].flatMap((f) => f.cause ?? []),
+    causes: [...(r.verdict === 'fail' || r.verdict === 'needs-client-id' ? [problem] : []), ...warned].flatMap((f) => f.cause ?? []),
     markdown: shareableMarkdown([r]),
   };
   if (r.verdict === 'fail') {
     const lead = likelySide(r).side === 'network' ? 'Something between the internet and your MCP server is in the way.' : 'Your MCP server can be reached, but something about its setup is not right.';
     return { ...common, title: `${name} can't connect`, lead, problem: advice(problem, r) };
+  }
+  if (r.verdict === 'needs-client-id') {
+    return {
+      ...common,
+      title: `${name} needs a client ID for this server`,
+      lead: 'Nothing is broken up to here. Someone has to fill in a setting first.',
+      problem: advice(problem, r),
+      next: {
+        title: `Then connect in ${name}`,
+        text: `Remove the connection in ${name}, add it again with the client ID, and sign in. If you get an error message, paste it at the top of this page.`,
+        command: command(entered, r.host, ` --client-id YOUR_CLIENT_ID --login${allowLocal ? ' --allow-local' : ''}`),
+      },
+    };
   }
   if (r.verdict === 'pass') {
     return { ...common, title: `${name} can connect`, lead: 'Every step worked from here.', next: { title: 'Does it still fail?', ...hiddenBlock(r) } };

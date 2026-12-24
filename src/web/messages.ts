@@ -13,7 +13,7 @@ export interface PlainCause {
 export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'sign-in setup missing or broken': {
     text: 'Claude did reach the server, but the information it needs to sign in is missing or wrong.',
-    finds: ['no-challenge', 'resource-metadata', 'resource-mismatch', 'server-metadata', 'issuer-mismatch', 'no-registration'],
+    finds: ['no-challenge', 'resource-metadata', 'resource-mismatch', 'server-metadata', 'issuer-mismatch', 'no-registration', 'needs-client-id'],
   },
   'a port other than 443': { text: 'The address has a port number in it, such as :8443. Claude cannot use those, although a browser can.', finds: ['port'] },
   'server down, asleep or failing TLS': {
@@ -31,7 +31,7 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'URL redirects to another host': { text: 'The address sends visitors on to another address, and the sign-in gets lost on the way.', finds: ['url-redirect'] },
   'trycloudflare.com address': { text: 'The server has a temporary trycloudflare.com address. The connection often breaks off after sign-in with those.', finds: ['quick-tunnel'] },
   'your account has no access': { text: 'Your account on that service is not allowed to use it with Claude.', finds: [] },
-  'registration refused or rate limited': { text: 'The sign-in service does not accept Claude as a new app, or got too many requests.', finds: ['no-registration'] },
+  'registration refused or rate limited': { text: 'The sign-in service does not accept Claude as a new app, or got too many requests.', finds: ['no-registration', 'needs-client-id'] },
   'address is not the MCP endpoint': { text: 'The address is not the exact address of the MCP server. Often its last part is missing, such as /mcp.', finds: ['not-mcp', 'legacy-sse'] },
   'sign-in documents missing or wrong': {
     text: 'The information about how to sign in is missing, or belongs to another address than the one you entered.',
@@ -49,7 +49,7 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'a fault that went away': { text: 'A passing fault. It stopped by itself.', finds: [] },
   'call lost before your server': { text: 'The request got lost between Claude and your server. A limit at the web host is suspected.', finds: [] },
   "fault on Claude's side": { text: "A passing fault on Claude's side.", finds: [] },
-  'server needs a client ID or token from you': { text: 'The service does not let apps introduce themselves. You have to get a client ID or a token there, and enter it in the app.', finds: ['no-registration'] },
+  'server needs a client ID or token from you': { text: 'The service does not let apps introduce themselves. You have to get a client ID or a token there, and enter it in the app.', finds: ['no-registration', 'needs-client-id'] },
   'your token was refused': { text: 'You did enter a token, but the server does not accept it. It may have expired.', finds: [] },
   "OpenAI's own server (codex_apps)": { text: "If the message names codex_apps, it is about OpenAI's own server, not yours. An update or some patience solved it.", finds: [] },
   'server does not answer 202': { text: 'The server gives an unusual answer to one of the first messages, and Codex stops there.', finds: [] },

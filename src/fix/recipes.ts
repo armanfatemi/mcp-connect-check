@@ -5,6 +5,7 @@
 // and DECISIONS 30 for LiteSpeed), except the one for port 443. Where nothing
 // specific is known, the check's own fix is used, never a guess.
 import type { Cause, Finding, Report } from '../check/run.ts';
+import { DOCS } from '../check/sources.ts';
 import { ANTHROPIC_EGRESS, HOSTS, concreteRedirect } from '../hosts.ts';
 import type { ProjectKind, Stack } from './stack.ts';
 
@@ -381,9 +382,104 @@ function registration(i: RecipeInput, v: Vars): Recipe[] {
   }
 }
 
+/** How to get a client ID, for a sign-in server where the host cannot register itself. */
+function typedClient(i: RecipeInput, v: Vars): Recipe[] {
+  const { where } = HOSTS[i.report.host].typedClient ?? { where: '' };
+  const enter = (what: string) => `In ${v.hostName}, enter ${what} ${where}.`;
+  const port =
+    i.report.host === 'claude-code'
+      ? 'You can choose the port in the callback. Allow the same one that you pass as --callback-port.'
+      : 'The port in the callback changes with every sign-in, unless you set one with mcp_oauth_callback_port in config.toml. Allow any port, or that one.';
+  const recipe = (name: string, steps: string[], docs: string[]): Recipe => ({
+    title: `${name}: create a client for ${v.hostName}`,
+    steps: [...steps, ...(v.redirect.includes('{callback_id}') ? [`${v.hostName} shows the exact callback on your server's page. It has the form below, with an ID of its own for each server.`] : []), ...(v.anyPort ? [port] : [])],
+    code: v.redirect,
+    docs,
+  });
+  switch (i.stack.idp) {
+    case 'salesforce':
+      return [
+        recipe(
+          'Salesforce',
+          [
+            'In Setup, create an External Client App with OAuth turned on. Give it the callback below and the scopes mcp_api and refresh_token.',
+            'Settings > OAuth Settings > Security: tick "Issue JSON Web Token (JWT)-based access tokens for named users". Without it, sign-in works and then every request is refused.',
+            'If you want to connect without a secret, untick "Require secret for Web Server Flow" and "Require secret for Refresh Token Flow".',
+            enter('the Consumer Key as the client ID, and the Consumer Secret unless you turned it off,'),
+          ],
+          [DOCS.salesforceApp],
+        ),
+      ];
+    case 'google':
+      return [
+        recipe(
+          'Google',
+          [
+            'Google Cloud console > Clients: create a client of the type "Web application", and add the callback below under "Authorized redirect URIs".',
+            enter('both the client ID and the client secret'),
+            'Google gives a refresh token only to a client that asks with access_type=offline, which hosts are not known to do. Without one, people have to sign in again when the token expires.',
+          ],
+          ['https://console.cloud.google.com/auth/clients', 'https://developers.google.com/identity/protocols/oauth2/web-server'],
+        ),
+      ];
+    case 'github':
+      return [
+        recipe(
+          'GitHub',
+          [
+            ...(i.report.host === 'claude' ? ["For GitHub's own MCP server at https://api.githubcopilot.com/mcp/ you need none of this: Claude has a client there. Its other addresses do need it."] : []),
+            'Settings > Developer settings: register a GitHub App or an OAuth app, with the callback below.',
+            'Generate a client secret for it. GitHub gives no token without one.',
+            enter('both the client ID and the client secret'),
+          ],
+          ['https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps', ...(i.report.host === 'claude' ? [DOCS.claudeAddUnlisted] : [])],
+        ),
+      ];
+    case 'entra':
+      return [
+        recipe(
+          'Microsoft Entra',
+          [
+            `Use two app registrations. The one for your MCP server: Expose an API > set the Application ID URI to ${v.url} and add a scope. With one registration for both, sign-in works but refreshing can fail (AADSTS90009).`,
+            'The one for the host: Authentication > Add Redirect URI, with the callback below. Choose "Web" if you will enter a client secret, or "Mobile and desktop applications" if not. "Single-page application" never works. Use one platform only.',
+            'API permissions: add the scope of the first app, and grant admin consent if your tenant asks for it.',
+            `In your resource metadata, list the full scope in "scopes_supported": "${v.url}/<scope name>". Resource and scope must belong to the same app.`,
+            enter('the Application (client) ID, and the secret\'s "Value" if you chose "Web",'),
+          ],
+          [DOCS.entraMcp, DOCS.entraRedirect],
+        ),
+        ...(v.ranges
+          ? [{ title: 'Microsoft Entra: or let Claude identify itself (preview)', steps: ['Entra supports client ID metadata documents for Claude. It needs a special authorization_servers address, see the link.'], docs: ['https://learn.microsoft.com/en-us/entra/agent-id/client-id-metadata-documents'] }]
+          : []),
+      ];
+    default:
+      return [
+        recipe(
+          'Your sign-in server',
+          [
+            'Create a client there with the callback below. It needs the grant types "authorization code", with PKCE (S256), and "refresh token".',
+            enter('its client ID, and its secret if it has one,'),
+          ],
+          i.finding.docs ?? [],
+        ),
+        ...(i.stack.idp
+          ? registration(i, v)
+          : [{ title: 'Or, if you run the sign-in server: let hosts register themselves', steps: ['Support client ID metadata documents or dynamic client registration there. Then nobody needs a client ID.'], docs: [DOCS.claudeAuth, DOCS.rfc7591] }]),
+      ];
+  }
+}
+
+const CALLBACK_SETTING: Partial<Record<NonNullable<Stack['idp']>, string>> = {
+  auth0: 'Auth0: Applications > your app > Settings > Allowed Callback URLs.',
+  entra: 'Entra: App registrations > your app > Authentication > Add Redirect URI. Choose "Web" if you enter a client secret, "Mobile and desktop applications" if not.',
+  google: 'Google Cloud console > Clients > your client > Authorized redirect URIs.',
+  github: 'GitHub: Settings > Developer settings > your app > callback URL.',
+  salesforce: 'Salesforce: Setup > your External Client App > OAuth settings > Callback URL.',
+};
+
 function redirect(i: RecipeInput, v: Vars): Recipe[] {
   const perServer = v.redirect.includes('{callback_id}');
-  const add = i.stack.idp === 'auth0' ? 'Auth0: Applications > your app > Settings > Allowed Callback URLs.' : i.stack.idp === 'entra' ? 'Entra: App registrations > your app > Authentication > Add Redirect URI > Web.' : "Add it to the client's allowed redirect URIs on your sign-in server.";
+  const add = (i.stack.idp && CALLBACK_SETTING[i.stack.idp]) ?? "Add it to the client's allowed redirect URIs on your sign-in server.";
   const copy = perServer
     ? `Copy the exact address from your server's page in ${v.hostName}. It has this form, with an ID of its own for each server.`
     : `Copy it exactly. Most sign-in servers compare the whole address.${v.anyPort ? ' The port changes with every sign-in, so allow any port.' : ''}`;
@@ -397,6 +493,15 @@ function refresh(i: RecipeInput): Recipe[] {
     entra: ['Entra issues a refresh token only when offline_access is requested.', 'https://learn.microsoft.com/en-us/entra/identity-platform/scopes-oidc'],
     workos: ['AuthKit issues a refresh token when offline_access is requested.', 'https://workos.com/docs/authkit/mcp'],
   };
+  if (i.stack.idp === 'google') {
+    return [
+      {
+        title: 'Google: refresh tokens need access_type=offline',
+        steps: ['Google issues one only if the sign-in request has access_type=offline. This check does not send it, and no host documents that it does. If people have to sign in again every hour, put a sign-in server of your own in between that asks Google for one.'],
+        docs: ['https://developers.google.com/identity/protocols/oauth2/web-server#offline'],
+      },
+    ];
+  }
   const d = i.stack.idp && docs[i.stack.idp];
   if (!d) return [];
   return [{ title: 'Get refresh tokens issued', steps: [d[0], 'Hosts ask for offline_access only if it is in scopes_supported in the sign-in server’s metadata, so check that it is listed there.'], docs: [d[1]] }];
@@ -477,6 +582,7 @@ export function recipesFor(i: RecipeInput): Recipe[] {
     'resource-metadata': () => [...project(METADATA, 'publish the sign-in metadata'), ...viaNginx],
     'resource-mismatch': () => project(METADATA, 'use the address users enter'),
     'no-registration': () => registration(i, v),
+    'needs-client-id': () => typedClient(i, v),
     'registration-error': () => registration(i, v),
     'redirect-refused': () => redirect(i, v),
     'token-form': () =>
