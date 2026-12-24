@@ -6,7 +6,7 @@ import { formatText } from '../src/report.ts';
 import { FIXTURES } from './fixtures.ts';
 
 for (const fx of FIXTURES) {
-  test(`${fx.expectFail ? `fails at ${fx.expectFail}` : 'clean'}: ${fx.name} [--host ${fx.host}]`, async () => {
+  test(`${fx.expectFail ? `fails at ${fx.expectFail}` : fx.expectNeed ? 'needs a client ID' : 'clean'}: ${fx.name} [--host ${fx.host}]`, async () => {
     const probe = await startProbe({ faults: fx.faults, auth: fx.auth ?? true, mcpPath: fx.mcpPath });
     try {
       const t0 = Date.now();
@@ -18,6 +18,13 @@ for (const fx of FIXTURES) {
         assert.equal(report.verdict, 'stopped', text);
         assert.equal(report.findings.at(-1)!.step, fx.expectStop, text);
         if (fx.expectText) assert.match(report.findings.at(-1)!.summary, fx.expectText, text);
+      } else if (fx.expectNeed) {
+        assert.equal(report.verdict, 'needs-client-id', text);
+        assert.equal(report.failedStep, undefined, text);
+        const need = report.findings.at(-1)!;
+        assert.equal(need.step, 'register', text);
+        assert.match(need.fix!, /https:\/\/claude\.ai\/api\/mcp\/auth_callback/);
+        assert.match(need.summary, fx.expectText!, text);
       } else if (fx.expectFail === null) {
         assert.equal(report.verdict, 'pass', text);
         const warns = report.findings.filter((f) => f.status === 'warn');

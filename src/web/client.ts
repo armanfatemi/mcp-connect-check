@@ -58,14 +58,14 @@ function recipe(r: Advice['recipes'][number]): Child[] {
   return [r.steps.length > 1 ? el('ol', '', ...r.steps.map((s) => el('li', '', s))) : el('p', '', r.steps[0]), !!r.code && code(r.code), links(r.docs)];
 }
 
-function advice(a: Advice): HTMLElement {
+function advice(a: Advice, how = 'How to fix it'): HTMLElement {
   return el(
     'section',
     'advice',
     el('h3', '', a.title),
     !!a.why && el('p', '', a.why),
     a.inferred && el('p', 'saw', "This comes from other people's reports, not from the app's documentation."),
-    el('h4', '', 'How to fix it'),
+    el('h4', '', how),
     ...a.recipes.flatMap((r) => [r.title !== 'What to change' && el('h5', '', r.title), ...recipe(r)]),
     a.perSdk.length > 0 && el('h5', '', 'If you built the server yourself, choose what you used'),
     ...a.perSdk.map((r) => el('details', '', el('summary', '', r.title), ...recipe(r))),
@@ -73,7 +73,7 @@ function advice(a: Advice): HTMLElement {
   );
 }
 
-const MARK: Record<StepView['status'], string> = { pass: 'Works', fail: 'Problem', warn: 'Could be better', skip: 'Not needed', stop: 'Not tested' };
+const MARK: Record<StepView['status'], string> = { pass: 'Works', fail: 'Problem', warn: 'Could be better', skip: 'Not needed', stop: 'Not tested', need: 'Needs a client ID' };
 
 function stepRow(s: StepView): HTMLElement {
   const mark = s.status === 'skip' && s.summary !== 'No sign-in required.' ? 'Not tested' : MARK[s.status];
@@ -141,10 +141,10 @@ function verdict(r: Result): HTMLElement {
     `verdict ${r.verdict}`,
     el('h2', '', r.title),
     el('p', '', r.lead),
-    !!r.problem && advice(r.problem),
-    !!r.next && el('div', 'advice', el('h3', '', 'Test the rest'), el('p', '', r.next.text), code(r.next.command)),
+    !!r.problem && advice(r.problem, r.verdict === 'needs-client-id' ? 'What to do' : undefined),
+    !!r.next && el('div', 'advice', el('h3', '', r.verdict === 'needs-client-id' ? 'Then test it' : 'Test the rest'), el('p', '', r.next.text), code(r.next.command)),
     r.warnings.length > 0 && el('h2', 'more', r.problem ? 'Also worth fixing' : 'Works, but worth fixing'),
-    ...r.warnings.map(advice),
+    ...r.warnings.map((w) => advice(w)),
     actions,
   );
 }
@@ -190,7 +190,7 @@ async function check(): Promise<void> {
       if (next) progress.textContent = `Checking: ${next}`;
     } else {
       steps?.end();
-      line.dataset.state = m.type === 'error' ? 'idle' : { fail: 'cut', pass: 'whole', stopped: 'partial' }[m.result.verdict];
+      line.dataset.state = m.type === 'error' ? 'idle' : { fail: 'cut', pass: 'whole', stopped: 'partial', 'needs-client-id': 'partial' }[m.result.verdict];
       show(m.type === 'done' ? verdict(m.result) : el('section', 'verdict', el('h2', '', m.title), el('p', '', m.text), !!m.command && code(m.command)));
       return;
     }

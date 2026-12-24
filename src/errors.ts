@@ -112,12 +112,12 @@ export const ERRORS: KnownError[] = [
       {
         short: 'server refuses the new token',
         text: 'Your own server, or a gateway in front of it, answers 401, 403 or 500 to the first request with the new token. For Salesforce, turn on JWT-based access tokens in the External Client App.',
-        confirmed: ['claude-ai-mcp#299', 'claude-ai-mcp#354', 'claude-ai-mcp#454', 'claude-ai-mcp#480', 'claude-ai-mcp#597', 'claude-ai-mcp#782'],
+        confirmed: ['claude-ai-mcp#299', 'claude-ai-mcp#354', 'claude-ai-mcp#454', 'claude-ai-mcp#480', 'claude-ai-mcp#597', 'claude-ai-mcp#626', 'claude-ai-mcp#782', 'claude-ai-mcp#1093'],
       },
       {
         short: 'code exchange refused',
-        text: 'The sign-in server refuses to turn the code into a token. With Microsoft Entra: the resource and scope do not belong together, or the callback is registered as "Web" or "SPA".',
-        confirmed: ['claude-ai-mcp#240', 'claude-ai-mcp#517', 'claude-ai-mcp#559', 'claude-ai-mcp#894'],
+        text: 'The sign-in server refuses to turn the code into a token. With a client ID you typed in, the secret may be missing: GitHub always wants one. With Microsoft Entra: the resource and scope do not belong together, the callback is registered as "Web" and no secret is entered, or it is registered as "SPA", which never works.',
+        confirmed: ['claude-ai-mcp#240', 'claude-ai-mcp#517', 'claude-ai-mcp#559', 'claude-ai-mcp#894', 'claude-ai-mcp#1000', 'claude-ai-mcp#1134'],
       },
       {
         short: 'a port other than 443',
@@ -218,7 +218,7 @@ export const ERRORS: KnownError[] = [
     ],
     notSaid: 'It does not say that registration is the problem. Claude also tries to register when it found no sign-in details at all, and then shows this message.',
     run: `${NPX} fix URL`,
-    then: 'If your sign-in server has no open registration (Microsoft Entra, Salesforce), create a client there yourself and enter its client ID in the connector.',
+    then: 'If your sign-in server has no open registration (Microsoft Entra, Salesforce), create a client there yourself and enter its client ID in the connector. The check shows how, and tests the client with --client-id.',
     seen: ['claude-ai-mcp#426', 'claude-ai-mcp#436'],
     docs: [DOCS.claudeAuth, DOCS.claudeTroubleshooting],
     checked,
@@ -433,7 +433,7 @@ export const ERRORS: KnownError[] = [
     ],
     notSaid: 'It does not say that the server is broken. Many services want you to create the client yourself. It also does not say that a token you configured was refused first.',
     run: `${NPX} fix URL --host claude-code`,
-    then: 'For Codex, use --host codex. If it is not your server, look in its documentation for a client ID or an access token.',
+    then: 'For Codex, use --host codex. When you have a client ID, add --client-id to test it. If it is not your server, look in its documentation for a client ID or an access token.',
     seen: ['claude-code#18009', 'claude-code#3433', 'codex#15818', 'https://code.claude.com/docs/en/mcp'],
     docs: ['https://code.claude.com/docs/en/mcp', DOCS.codexMcp],
     checked,

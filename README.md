@@ -83,7 +83,8 @@ address of your sign-in server. It has specific fixes for:
 - **Firewalls and proxies:** Cloudflare, AWS WAF, Vercel, LiteSpeed's CAPTCHA and nginx
 - **WordPress:** the official MCP Adapter and MCP plugins, on Apache, nginx or LiteSpeed: lost
   `Authorization` headers, a blocked `/.well-known/`, permalinks, a closed REST API, no OAuth
-- **Sign-in servers:** Auth0, Keycloak, Microsoft Entra, WorkOS AuthKit and Clerk
+- **Sign-in servers:** Auth0, Keycloak, Microsoft Entra, WorkOS AuthKit, Clerk, Salesforce,
+  Google and GitHub
 
 For anything else you get general advice.
 
@@ -109,6 +110,7 @@ The page never registers a client and never signs in.
 |---|---|
 | See every step once, without questions | `URL` |
 | Test the steps after sign-in too | `URL --login` |
+| Test a client ID you created yourself (Entra, Salesforce, Google, GitHub) | `URL --client-id ID --login` |
 | Check all hosts | `URL --host all` |
 | Test from Google Cloud, the network Claude connects from | `URL --from-cloud` |
 | Find out which side stopped, when every check passes | `relay URL` |

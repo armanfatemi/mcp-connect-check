@@ -16,6 +16,11 @@ export type Fault =
   | 'redirectNotAllowlisted' // only one fixed https redirect allowed (claude-code#91846, Cursor forum)
   | 'toolsListHangs' // initialize OK, tools/list never answers (claude-ai-mcp#1214)
   | 'noRegistration' // no registration_endpoint and no CIMD support (claude-ai-mcp#1212, #705)
+  | 'registrationClosed' // /register answers 401 to everyone (Salesforce, claude-ai-mcp#1114)
+  | 'secretBasicOnly' // lists and accepts only client_secret_basic (claude-ai-mcp#667)
+  | 'echoSecret' // the token endpoint fails and repeats what it was sent
+  | 'googleErrorPage' // an unknown client ID leads to Google's error page
+  | 'tokenRefusedAtMcp' // the MCP endpoint answers 401 to the token just issued (claude-ai-mcp#1093)
   | 'legacySseOnly' // 2024-11-05 HTTP+SSE transport only (claude-ai-mcp#981)
   | 'promptsAdvertisedNotHonoured' // advertises prompts, prompts/list -> -32601 (tableau-mcp#1326)
   | 'noResourceMetadataParam' // 401 without resource_metadata; PRM only at path-specific URI (claude-ai-mcp#1212)
@@ -89,6 +94,11 @@ export interface ProbeOptions {
   onLog?: (e: LogEntry) => void;
   /** Override the issuer/base URL the server advertises (e.g. behind a public tunnel). */
   publicBase?: string;
+  /** A client registered by hand. Without a secret it is a public one. */
+  client?: { id: string; secret?: string; redirectUris: string[] };
+  /** Answer every code exchange, or every refresh, with this error. */
+  tokenError?: { error: string; error_description?: string };
+  refreshError?: { error: string; error_description?: string };
 }
 
 export interface ProbeServer {
@@ -159,6 +169,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
   let seq = 0;
 
   const clients = new Map<string, { redirect_uris: string[]; secret?: string }>();
+  if (opts.client) clients.set(opts.client.id, { redirect_uris: opts.client.redirectUris, secret: opts.client.secret });
   const codes = new Map<string, { client_id: string; redirect_uri: string; challenge: string; resource?: string }>();
   const accessTokens = new Set<string>();
   const refreshTokens = new Map<string, string>(); // token -> client_id
@@ -310,14 +321,14 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           grant_types_supported: faults.has('noRefreshToken')
             ? ['authorization_code']
             : ['authorization_code', 'refresh_token'],
-          token_endpoint_auth_methods_supported: faults.has('cimdJwtOnly') ? ['private_key_jwt'] : ['none', 'client_secret_post'],
+          token_endpoint_auth_methods_supported: faults.has('cimdJwtOnly') ? ['private_key_jwt'] : faults.has('secretBasicOnly') ? ['client_secret_basic'] : ['none', 'client_secret_post'],
           scopes_supported: faults.has('scopesNotNamed') ? ['mcp', 'email', 'phone'] : ['mcp'],
         };
         if (!faults.has('noIssParam')) meta.authorization_response_iss_parameter_supported = true;
         if (!faults.has('noPkceAdvertised')) meta.code_challenge_methods_supported = ['S256'];
         if (!faults.has('noRegistration')) {
           meta.registration_endpoint = `${base}/register`;
-          meta.client_id_metadata_document_supported = true;
+          if (!faults.has('registrationClosed')) meta.client_id_metadata_document_supported = true;
         }
         return json(200, meta);
       }
@@ -325,6 +336,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
       // --- Dynamic client registration ---
       if (auth && req.method === 'POST' && url.pathname === '/register') {
         if (faults.has('noRegistration')) return json(404, { error: 'not_found' });
+        if (faults.has('registrationClosed')) return json(401, { error: 'invalid_client', error_description: 'invalid client credentials' });
         if (faults.has('registrationBroken')) return json(500, { error: 'server_error', error_description: 'database unavailable' });
         const b = (body ?? {}) as { redirect_uris?: string[]; token_endpoint_auth_method?: string };
         const uris = Array.isArray(b.redirect_uris) ? b.redirect_uris : [];
@@ -355,6 +367,12 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         const isCimd = /^https:\/\//.test(p.client_id ?? '');
         const client = clients.get(p.client_id ?? '');
         if (!client && !(isCimd && !faults.has('noRegistration'))) {
+          if (faults.has('googleErrorPage')) {
+            const packed = Buffer.from('\n\x0einvalid_client\x12\x1fThe OAuth client was not found.').toString('base64');
+            res.writeHead(302, { location: `${base}/signin/oauth/error?authError=${encodeURIComponent(packed)}` });
+            res.end();
+            return finish(302, undefined, 'Google error page');
+          }
           return json(400, { error: 'invalid_client', error_description: 'unknown client_id' });
         }
         if (faults.has('authorizeHtmlRedirectError') && p.redirect_uri !== 'https://app.example.com/oauth/callback') {
@@ -404,6 +422,16 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           }
           return out;
         };
+        const basic = /^Basic (.+)$/.exec(String(req.headers.authorization ?? ''))?.[1];
+        const [basicId, basicSecret] = basic ? Buffer.from(basic, 'base64').toString().split(/:(.*)/s) : [];
+        const clientId = basicId ?? form.client_id;
+        const secret = clients.get(clientId ?? '')?.secret;
+        if (faults.has('echoSecret')) return json(400, { error: 'invalid_request', error_description: `you sent ${raw} ${basic ?? ''} ${basicSecret ?? form.client_secret}` });
+        if (secret && ((basicSecret ?? form.client_secret) !== secret || (faults.has('secretBasicOnly') && !basic))) {
+          return json(401, { error: 'invalid_client', error_description: basicSecret ?? form.client_secret ? 'client authentication failed' : 'client_secret is missing.' });
+        }
+        const failing = form.grant_type === 'refresh_token' ? opts.refreshError : opts.tokenError;
+        if (failing) return json(400, failing);
         if (form.grant_type === 'authorization_code') {
           const c = codes.get(form.code ?? '');
           if (!c) return json(400, { error: 'invalid_grant', error_description: 'unknown or used code' });
@@ -411,7 +439,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
           const expect = b64url(createHash('sha256').update(form.code_verifier ?? '').digest());
           if (expect !== c.challenge) return json(400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
           if (form.redirect_uri !== c.redirect_uri) return json(400, { error: 'invalid_grant', error_description: 'redirect_uri mismatch' });
-          if (form.client_id !== c.client_id) return json(400, { error: 'invalid_client' });
+          if (clientId !== c.client_id) return json(400, { error: 'invalid_client' });
           return json(200, issue(c.client_id), { 'cache-control': 'no-store' });
         }
         if (form.grant_type === 'refresh_token') {
@@ -491,7 +519,7 @@ export async function startProbe(opts: ProbeOptions = {}): Promise<ProbeServer> 
         const open = faults.has('discoverOpen') && modern && ['server/discover', 'tools/list'].includes(msg?.method ?? '');
         if (auth && !open && !(faults.has('signInAtToolsList') && (body as JsonRpc)?.method !== 'tools/list')) {
           const m = /^Bearer (.+)$/i.exec(String(req.headers.authorization ?? ''));
-          if (!m || !accessTokens.has(m[1])) {
+          if (!m || !accessTokens.has(m[1]) || faults.has('tokenRefusedAtMcp')) {
             const params = faults.has('noResourceMetadataParam') || faults.has('metadataAtOriginOnly')
               ? 'Bearer realm="mcp"'
               : `Bearer resource_metadata="${prmUrl()}"${faults.has('scopesNotNamed') ? '' : ', scope="mcp"'}`;

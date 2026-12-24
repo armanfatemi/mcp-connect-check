@@ -93,6 +93,7 @@ const TITLES: Partial<Record<Cause, (name: string) => string>> = {
   scopes: (n) => `The sign-in server refuses the permissions ${n} asks for.`,
   'no-pkce': () => 'The sign-in server does not list a security feature (PKCE).',
   'no-registration': (n) => `${n} has no way to register with your sign-in server.`,
+  'needs-client-id': (n) => `${n} cannot register itself here, so you create a client and enter its ID.`,
   'tools-hang': () => 'The server connects, but never lists its tools.',
   'tools-error': () => 'The server connects, but fails to list its tools.',
   capability: () => 'The server offers a feature that does not work.',
@@ -142,6 +143,20 @@ export function resultView(r: Report, entered: string, allowLocal: boolean): Res
   const warnings = r.findings.filter((f) => f.status === 'warn').map((f) => advice(f, r));
   if (r.verdict === 'fail') {
     return { verdict: 'fail', title: `${name} can't connect`, lead: side.side === 'network' ? 'Something in front of your server is in the way.' : 'The server gives an answer that does not work.', problem: advice(last, r), warnings, markdown };
+  }
+  if (r.verdict === 'needs-client-id') {
+    return {
+      verdict: r.verdict,
+      title: `${name} needs a client ID for this server`,
+      lead: 'Nothing is broken up to here. This is a setting to fill in, not a fault in the server.',
+      problem: advice(last, r),
+      warnings,
+      next: {
+        text: 'When you have the client ID, run this in a terminal on a computer with Node.js 22.18 or later. It opens the sign-in page in your browser. If the client has a secret, set the environment variable MCP_CLIENT_SECRET first. Never enter a secret on this page.',
+        command: command(entered, r.host, ` --client-id YOUR_CLIENT_ID --login${allowLocal ? ' --allow-local' : ''}`),
+      },
+      markdown,
+    };
   }
   if (r.verdict === 'pass') return { verdict: 'pass', title: `${name} can connect`, lead: side.text, warnings, markdown };
   return {

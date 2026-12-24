@@ -16,8 +16,8 @@ Default host: `claude` (custom connector), the host with the most reports.
 
 ## Check mode: the step sequence
 
-Each step returns `pass`, `fail`, `warn` or `skip`. The run stops at the
-first `fail`. Steps run in the order a host performs them:
+Each step returns `pass`, `fail`, `warn`, `skip`, `stop` or `need`. The run
+ends at the first `fail`, `stop` or `need`. Steps run in the order a host performs them:
 
 | # | Step id | What it does |
 |---|---|---|
@@ -27,7 +27,7 @@ first `fail`. Steps run in the order a host performs them:
 | 4 | `auth.challenge` | On 401: `WWW-Authenticate: Bearer` with `resource_metadata`. Missing parameter is a warning for Claude (it does not try the path-specific well-known URI). |
 | 5 | `auth.resource` | RFC 9728 metadata: fetched, JSON, `resource` identical to the server URL, `authorization_servers` present. |
 | 6 | `auth.server` | RFC 8414 / OIDC metadata via path insertion. `issuer` must equal the `authorization_servers` entry exactly. `S256` must be in `code_challenge_methods_supported`. |
-| 7 | `register` | Client ID metadata document support, or a `registration_endpoint`. If neither: fail (host cannot register itself). |
+| 7 | `register` | Client ID metadata document support, or a `registration_endpoint`. If neither: `need`, a result of its own (the user types in a client ID), or fail for a host without a field for one. |
 | 8 | `redirect` | DCR with the host's real redirect URI(s). For loopback hosts, tries both `localhost` and `127.0.0.1`. A rejected redirect fails. |
 | 9 | `authorize` | GET the authorization endpoint with PKCE S256, `resource`, scope; no redirects followed. If the server redirects straight back with a code (test servers, auto-consent), continue. If it shows a sign-in page, stop: everything before sign-in passed; the rest needs a real account. |
 | 10 | `token` | Code exchange with PKCE and `resource`. |
@@ -72,6 +72,7 @@ healthy fixture must report all clear.
 
 - `fix`: one problem at a time, with the change for the detected stack (`src/fix/`).
 - `--login`: a person signs in, so the steps after sign-in run on real servers (`src/login.ts`).
+- `--client-id`: a client registered by hand, with its secret from the environment (`src/check/client.ts`).
 - `relay`: a recording reverse proxy in front of the real server, with a diagnosis of which side stopped (`src/relay/`).
 - `--from-cloud`: the `network` step, through Globalping (`src/check/cloud.ts`).
 - `explain`: from an error message to its likely causes (`src/errors.ts`, `src/explain.ts`).

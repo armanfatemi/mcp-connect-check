@@ -114,12 +114,12 @@ which only ChatGPT knows.
 | `auth.challenge` | The 401 has no `resource_metadata` pointer (warning) | [claude-ai-mcp#1212](https://github.com/anthropics/claude-ai-mcp/issues/1212) |
 | `auth.resource` | No protected resource metadata, or the 401's `resource_metadata` URL is broken; `resource` names a different server (a trailing slash or a shorter path is a warning). Missing metadata is only a warning when the MCP origin has authorization server metadata | [claude-code#52871](https://github.com/anthropics/claude-code/issues/52871) |
 | `auth.server` | No authorization server metadata; a firewall blocks the host's sign-in user agent there; issuer differs from `authorization_servers`; PKCE methods listed without S256 (an absent list fails only for ChatGPT); for Claude, a sign-in endpoint it calls is not on port 443; for Codex, the sign-in page is on another origin than the issuer and the token endpoint, without issuer identification. For Claude, naming no scopes is a warning | [codex#40885](https://github.com/openai/codex/issues/40885), [codex#38944](https://github.com/openai/codex/issues/38944), [codex#52997](https://github.com/openai/codex/issues/52997), [claude-ai-mcp#1301](https://github.com/anthropics/claude-ai-mcp/issues/1301), [#1155](https://github.com/anthropics/claude-ai-mcp/issues/1155) |
-| `register` | No dynamic registration and no usable client ID metadata document; the registration endpoint errors | [claude-ai-mcp#705](https://github.com/anthropics/claude-ai-mcp/issues/705) |
+| `register` | The registration endpoint errors; client ID metadata documents are advertised but unusable. A server that offers no registration, or not to everyone, [needs a client ID](#when-a-server-needs-a-client-id), which is a result of its own | [claude-ai-mcp#705](https://github.com/anthropics/claude-ai-mcp/issues/705) |
 | `redirect` | The host's redirect URI is not allowed (claude.ai callback; `localhost` vs `127.0.0.1`), including IdP error pages | [claude-code#91846](https://github.com/anthropics/claude-code/issues/91846) |
-| `authorize` | The authorization endpoint errors or 404s, or refuses the scopes the host asks for | [claude-ai-mcp#962](https://github.com/anthropics/claude-ai-mcp/issues/962), [#1399](https://github.com/anthropics/claude-ai-mcp/issues/1399) |
-| `token` | The token endpoint rejects form-encoded requests, or the code exchange fails | [claude-ai-mcp#176](https://github.com/anthropics/claude-ai-mcp/issues/176) |
+| `authorize` | The authorization endpoint errors or 404s, does not know the client ID you typed, or refuses the scopes the host asks for | [claude-ai-mcp#962](https://github.com/anthropics/claude-ai-mcp/issues/962), [#1399](https://github.com/anthropics/claude-ai-mcp/issues/1399) |
+| `token` | The token endpoint rejects form-encoded requests, or the code exchange fails, for example over a missing or wrong client secret | [claude-ai-mcp#176](https://github.com/anthropics/claude-ai-mcp/issues/176), [#1134](https://github.com/anthropics/claude-ai-mcp/issues/1134), [#1000](https://github.com/anthropics/claude-ai-mcp/issues/1000) |
 | `refresh` | Tokens expire and no refresh token is issued; refresh demands a secret from a public client | [claude-code#65036](https://github.com/anthropics/claude-code/issues/65036), [claude-ai-mcp#1237](https://github.com/anthropics/claude-ai-mcp/issues/1237) |
-| `initialize` | The first authenticated request fails, for example because a firewall let sign-in through and blocks what follows | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1420](https://github.com/anthropics/claude-ai-mcp/issues/1420) |
+| `initialize` | The first authenticated request fails, for example because a firewall let sign-in through and blocks what follows, or because the server expects JWT access tokens and gets opaque ones (Salesforce) | [claude-ai-mcp#1320](https://github.com/anthropics/claude-ai-mcp/issues/1320), [#1420](https://github.com/anthropics/claude-ai-mcp/issues/1420), [#1093](https://github.com/anthropics/claude-ai-mcp/issues/1093) |
 | `tools.list` | The connection opens but `tools/list` errors or never answers. A server that says it speaks 2026-07-28 and then refuses it fails for Claude Code; it is a warning for Claude and ChatGPT if `initialize` works | [claude-ai-mcp#1214](https://github.com/anthropics/claude-ai-mcp/issues/1214) |
 | `capabilities` | A capability you advertise (prompts, resources) answers "Method not found" (`resources/templates/list` is a warning) | [tableau-mcp#1326](https://github.com/tableau/tableau-mcp/issues/1326) |
 
@@ -156,7 +156,11 @@ the host waits for it on every connection.
   server's hostname, and nothing else about it, to
   [Globalping](https://globalping.io).
 - `--verbose` shows every request and response, `--json` gives a
-  machine-readable report, and the exit code is 1 when a step fails.
+  machine-readable report. The exit code is 1 when the host cannot connect as
+  things are: a step failed (`"verdict": "fail"`), or the server
+  [needs a client ID](#when-a-server-needs-a-client-id)
+  (`"verdict": "needs-client-id"`). It is 0 when no problem was found, and 2
+  when the command itself is wrong.
 
 ## Test the steps after sign-in
 
@@ -172,7 +176,64 @@ end if your server supports that.
 The host's own redirect URI is tested first. For Claude and ChatGPT, the
 sign-in itself then uses a separately registered client with a `localhost`
 callback. If your server does not allow that, you are asked to paste the
-address the browser ends on.
+address the browser ends on. With `--client-id` no other client is used.
+
+## When a server needs a client ID
+
+Some sign-in servers do not let hosts register themselves: Microsoft Entra,
+Google, GitHub and Salesforce, for example. That is not a fault. You create a
+client there yourself and type its ID into the host. The check then says
+"needs a client ID" instead of failing, and shows how to create the client,
+which callback address to allow, and where to enter the ID. The exit code is
+still 1, because the host cannot connect until you do.
+
+To test the client you created:
+
+```sh
+export MCP_CLIENT_SECRET=…   # only if the client has a secret
+npx mcp-connect-check <url> --client-id <id> --login
+```
+
+`fix` takes `--client-id` too. Nothing is registered in this mode.
+
+**The secret** is read from the environment variable `MCP_CLIENT_SECRET` and
+from nowhere else. There is no flag for it, because flags stay in the shell
+history. It is sent only to your sign-in server's token endpoint, over https.
+It is removed from everything this tool prints or writes, also when the server
+repeats it, and the programs it starts (your browser, a coding agent) do not
+get it.
+
+**The callback** is the host's own, because that is the one your client allows.
+- Claude Code, Cursor, VS Code and Codex use an address on your computer. The
+  check receives the answer there, so close the host first if the port is in use.
+- For Claude and ChatGPT, the browser ends on their website, which shows an
+  error. Paste the address of that page into the terminal. The code in it is
+  useless without a key that never leaves this tool, but do not post it anywhere.
+- ChatGPT shows its callback only on your server's page in ChatGPT. Pass it with
+  `--callback <address>`. Use the same option for the port you chose for Claude
+  Code, such as `--callback http://localhost:8080/callback`.
+
+What each host does with a client ID you type in:
+
+| Host | Where you enter it | How it sends the secret |
+|---|---|---|
+| Claude | "OAuth client", when you add the connector | in the form (`client_secret_post`), whatever your server lists. Not documented, [seen in a server log](https://github.com/anthropics/claude-ai-mcp/issues/667) |
+| Claude Code | [`claude mcp add --client-id … --client-secret`](https://code.claude.com/docs/en/mcp) | not documented; assumed to be as in the official TypeScript SDK: `client_secret_basic`, or `client_secret_post` if only that is listed |
+| ChatGPT | OAuth settings of the app | [both ways are documented](https://developers.openai.com/plugins/build/auth), but not which comes first; assumed as in the SDK |
+| Cursor | [`auth.CLIENT_ID`, `auth.CLIENT_SECRET`](https://docs.grok.com/build/agents-window/mcp) in `mcp.json` | not documented; assumed as in the SDK. [Its staff](https://forum.cursor.com/t/in-oauth-secret-prevents-mcp-authorization/174111) say that a `+` in the secret can break it |
+| VS Code | [`oauth.clientId`](https://code.visualstudio.com/docs/agents/reference/mcp-configuration) in `mcp.json`, then "Set Client Secret" | in the form (from its source code) |
+| Codex | [`codex mcp add --oauth-client-id … --oauth-client-secret`](https://learn.chatgpt.com/docs/extend/mcp) | `client_secret_basic`, or `client_secret_post` if only that is listed (from its source code) |
+
+**What this cannot test:**
+
+- What is saved in the host. A typing mistake there does not show here.
+- Without `--login`: the secret. A sign-in server checks it only after you
+  signed in, and some say only then that the client ID is wrong.
+- A client that the host's maker holds. Claude has one for GitHub's own MCP
+  server, for example, so Claude connects there without a client ID from you.
+
+The tokens from this sign-in are not revoked, because the host uses the same
+client and could lose its connection. They are never written anywhere.
 
 ## Find out which side stopped
 
@@ -220,6 +281,10 @@ It checks every host, fails the job when one cannot connect, and adds the
 report to the job summary. By default it stops before client registration,
 so runs do not leave test clients on your server. Set `register: true` to
 include it.
+
+A server that needs a client ID fails the job too. If you mean it to, create a
+client and set `client-id`. The check then stops at the sign-in page, so it
+takes no secret.
 
 ## See what a client really sends
 
