@@ -189,7 +189,7 @@ runs the later steps over it. ChatGPT and Codex do not use it.
 
 - **It stops at your sign-in page unless you pass `--login`.** See
   [Test the steps after sign-in](#test-the-steps-after-sign-in).
-- **It may register one test client** on your authorization server through
+- **It may register one or two test clients** on your authorization server through
   dynamic registration, as the host would. Use `--no-register` to stop
   before registration and sign-in (discovery only).
 - **It cannot send from the host's IP range.** A firewall that blocks by

@@ -95,7 +95,7 @@ For anything else you get general advice.
 
 - **Your files are not changed** unless you choose `[a]`. That starts Claude
   Code in the current folder with the problem and the suggested fix.
-- **It may register one test client** on your sign-in server, as the host
+- **It may register one or two test clients** on your sign-in server, as the host
   would. To avoid that, run the plain check with `--no-register`.
 - **It never calls your tools.** It only lists them.
 
