@@ -101,6 +101,9 @@ For anything else you get general advice.
 
 ## In your browser
 
+Open **[mcp-connect.nullius.dev](https://mcp-connect.nullius.dev)**. There is nothing
+to install. To run the same page on your own computer:
+
 ```sh
 npx mcp-connect-check web
 ```

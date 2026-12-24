@@ -382,7 +382,7 @@ jobs:
     if: github.event.deployment_status.state == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: armanfatemi/mcp-connect-check@v0.3.0
+      - uses: armanfatemi/mcp-connect-check@v0.3.1
         with:
           url: ${{ github.event.deployment_status.environment_url }}/mcp
 ```
