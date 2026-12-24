@@ -1,0 +1,35 @@
+# Runs the published action on GitHub, against one public server that works
+# and one address that is not an MCP server.
+name: action
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [action.yml, .github/workflows/action.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: A server that works
+        uses: ./
+        with:
+          url: https://mcp.deepwiki.com/mcp
+      - name: An address that is not an MCP server
+        id: broken
+        continue-on-error: true
+        uses: ./
+        with:
+          url: https://example.com/mcp
+          host: claude
+      - name: The second check must have failed
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+        run: test "$OUTCOME" = failure
