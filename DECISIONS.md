@@ -159,6 +159,7 @@ step-by-step questions, so these were made without asking.
       the headers Cloudflare and AWS document, LiteSpeed's form, or the page
       title. A title alone is matched narrowly, to avoid naming a normal page.
     - The LiteSpeed recipe comes from its documentation and was not run.
+      (Later run, found wrong and replaced: decision 27.)
     - `--from-cloud` was skipped when `reach` failed, which is when it helps
       most. The result is now part of the `reach` finding, not a second
       failure, so there is still one failing step per run. `/` is tried from
@@ -201,3 +202,33 @@ step-by-step questions, so these were made without asking.
     - Servers with no way to register (8 of the vendors) still fail, because a
       custom connector cannot connect without a client ID typed in by hand. The
       text now says that this may be intended.
+27. **WordPress recipes, and a new LiteSpeed one (2026-12-23).** WordPress
+    keeps coming up in claude-ai-mcp issues. The failures were reproduced in
+    Docker with WordPress 7.2, the official MCP Adapter 0.7.4, Agent Connector
+    1.34.0, Royal MCP 2.0.8, Easy MCP AI 2.8.0 and Novamira 2.0.5.
+    - WordPress is detected by its `Link: rel="https://api.w.org/"` header, a
+      `/wp-json/` or `rest_route` address, or `wp-config.php` / `wp-content` in
+      the current folder. The header alone is not enough: Apache's error pages
+      lack it and Royal MCP replaces it.
+    - `scripts/verify-wordpress.ts` runs each recipe: fail before, then a full
+      sign-in and tool list after. The cases are a lost `Authorization` header
+      (Apache with PHP-FPM), dotfile rules that block `/.well-known/` (Apache,
+      nginx), plain permalinks, a REST API closed to visitors, and the adapter
+      without OAuth. A path no plugin serves is only checked for its advice.
+    - The REST API exemption compares WordPress's parsed route, not the
+      address. Matching the address would let `?x=/mcp/` open the whole API.
+    - **The LiteSpeed rewrite rule was wrong.** `[E=verifycaptcha:off]` did
+      nothing against a server-wide CAPTCHA, on OpenLiteSpeed 1.9.6 and on
+      LiteSpeed Enterprise 6.3.7 (trial). On OpenLiteSpeed the bare rule even
+      brought a CAPTCHA up. Trusted addresses in the server's Allowed List work
+      on both. This was tested by hand, with the test client's own address.
+      LiteSpeed lets curl through, so a test with curl proves nothing.
+    - From documentation or source only: entering a request header in Claude,
+      what Site Health reports, the LiteSpeed WebAdmin menu names, turning its
+      CAPTCHA off for one site on Enterprise, and `rest_cannot_access`.
+    - Left out: Solid Security's REST setting (covers only `wp/v2`), page
+      caches (they skip POST and `/wp-json/`; read in the source, not run),
+      installs in a subfolder (Royal MCP and Novamira pass discovery there),
+      and Agent Connector's `resource` without a path (a warning since 26).
+    - `fix` now shows warnings when sign-in was tried and not completed. With a
+      closed REST API, the missing challenge is the only sign of the cause.

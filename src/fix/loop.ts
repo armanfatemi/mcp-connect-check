@@ -67,6 +67,12 @@ export async function fixLoop(o: FixOptions): Promise<number> {
   const name = HOSTS[o.host].short;
   let login = false;
   let before: Finding | undefined;
+  const warnings = async (r: Report) => {
+    const stack = await o.stack(r);
+    for (const f of r.findings.filter((x) => x.status === 'warn')) {
+      o.write(`\nWorth fixing too: ${f.summary}\n\n${recipesFor({ finding: f, report: r, stack }).map(formatRecipe).join('\n')}`);
+    }
+  };
   for (;;) {
     o.write(`\nChecking ${o.url} as ${name} …\n`);
     const r = await o.check(login);
@@ -75,10 +81,7 @@ export async function fixLoop(o: FixOptions): Promise<number> {
     if (r.verdict === 'pass') {
       if (before) o.write(`\nFixed: ${before.summary}\n`);
       o.write(`\n${name} can connect. Every step worked, up to listing the tools.\n`);
-      const stack = await o.stack(r);
-      for (const f of r.findings.filter((x) => x.status === 'warn')) {
-        o.write(`\nWorth fixing too: ${f.summary}\n\n${recipesFor({ finding: f, report: r, stack }).map(formatRecipe).join('\n')}`);
-      }
+      await warnings(r);
       o.write(`\nIf ${name} still refuses, find out which side stops:\n  npx mcp-connect-check relay ${o.url}\n`);
       return 0;
     }
@@ -87,6 +90,8 @@ export async function fixLoop(o: FixOptions): Promise<number> {
       if (before) o.write(`\nFixed: ${before.summary}\n`);
       before = undefined;
       o.write(`\nNo problem found up to this point: ${last.summary}\n`);
+      // A warning may be why sign-in was not completed.
+      if (login || !o.ask) await warnings(r);
       if (last.step !== 'authorize' || !o.ask) {
         o.write(last.fix ? `${last.fix}\n` : '');
         return 0;

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { startProbe, type Fault } from '../src/probe/server.ts';
 import { CAUSES, runCheck, type Report } from '../src/check/run.ts';
-import { detectEdge, detectIdp, detectProject, type Stack } from '../src/fix/stack.ts';
+import { detectEdge, detectIdp, detectProject, detectStack, detectWordPress, type Stack } from '../src/fix/stack.ts';
 import { recipesFor, type RecipeInput } from '../src/fix/recipes.ts';
 import { agentPrompt, fixLoop } from '../src/fix/loop.ts';
 import type { HostId } from '../src/hosts.ts';
@@ -46,6 +46,7 @@ const stacks: Stack[] = [
   ...(['cloudflare', 'aws', 'vercel', 'nginx'] as const).map((edge) => ({ edge, projects: [] })),
   ...(['auth0', 'keycloak', 'entra', 'workos', 'clerk'] as const).map((idp) => ({ idp, projects: [] })),
   ...(['ts-v2', 'ts-v1', 'python-v2', 'python-v1', 'fastmcp'] as const).map((kind) => ({ projects: [{ kind, file: 'x' }] })),
+  { projects: [], wordpress: true },
 ];
 
 function input(cause: RecipeInput['finding']['cause'], stack: Stack, host: HostId = 'claude'): RecipeInput {
@@ -72,18 +73,77 @@ test('a Cloudflare recipe names the hostname and both Anthropic ranges', () => {
 });
 
 test('a bot check gets the recipe of whoever sent it', () => {
-  const recipe = (challenge: 'litespeed' | 'cloudflare' | 'other', url = 'https://mcp.example.com/wp-json/mcp/v1.0') => {
-    const i = input('bot-challenge', { edge: 'nginx', projects: [] });
+  const recipe = (challenge: 'litespeed' | 'cloudflare' | 'other', host: HostId = 'claude') => {
+    const i = input('bot-challenge', { edge: 'nginx', projects: [], wordpress: true }, host);
     i.finding.challenge = challenge;
-    i.report.url = url;
     return recipesFor(i)[0];
   };
   const ls = recipe('litespeed');
-  assert.match(ls.code!, /^RewriteRule \^wp-json\/mcp\/v1\\\.0 - \[E=verifycaptcha:off\]$/m);
-  assert.match(ls.steps.join(' '), /LsRecaptcha 0/);
-  assert.match(recipe('litespeed', 'https://mcp.example.com/').code!, /^RewriteRule \^\$ -/m, 'must not cover the whole site');
+  assert.match(ls.code!, /160\.79\.104\.0\/21T, 153\.61\.208\.0\/20T$/);
+  assert.doesNotMatch(ls.code!, /verifycaptcha/, 'the rewrite rule does not work');
+  assert.match(recipe('litespeed', 'chatgpt').code!, /turn CAPTCHA protection off/);
   assert.match(recipe('cloudflare').title, /Cloudflare/);
   assert.match(recipe('other').title, /your firewall/);
+});
+
+/** A WordPress site's failing finding, and the recipes for it. */
+function wordpress(url: string, finding: Partial<RecipeInput['finding']>, server = 'Apache/2.4.72 (Debian)', earlier: RecipeInput['report']['findings'] = []) {
+  const i = input(finding.cause, { projects: [], wordpress: true });
+  Object.assign(i.finding, finding);
+  i.report.url = url;
+  i.report.findings = [...earlier, i.finding];
+  i.report.facts = { headers: { server } };
+  return recipesFor(i);
+}
+const ROYAL = 'https://example.com/wp-json/royal-mcp/v1/mcp';
+
+test('WordPress is known by its REST API link, its address or its folder', async () => {
+  assert.ok(detectWordPress({ link: '<https://example.com/wp-json/>; rel="https://api.w.org/"' }, 'https://example.com/mcp'));
+  assert.ok(detectWordPress({}, 'https://example.com/blog/wp-json/mcp/x'));
+  assert.ok(detectWordPress({}, 'https://example.com/?rest_route=/mcp/x'));
+  assert.ok(!detectWordPress({ link: '</a.css>; rel=preload' }, 'https://example.com/mcp'));
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'mcc-'));
+  const r = input('not-mcp', { projects: [] }).report;
+  assert.equal((await detectStack(r, dir)).wordpress, false);
+  await writeFile(path.join(dir, 'wp-config.php'), '<?php');
+  assert.equal((await detectStack(r, dir)).wordpress, true);
+});
+
+test('a token WordPress never saw is a lost header, but only where a server drops it', () => {
+  const f = { cause: 'token-refused' as const };
+  assert.match(wordpress(ROYAL, f)[0].code!, /HTTP_AUTHORIZATION/);
+  for (const s of ['nginx/1.29', 'LiteSpeed']) assert.doesNotMatch(JSON.stringify(wordpress(ROYAL, f, s)), /HTTP_AUTHORIZATION/);
+});
+
+test('a blocked /.well-known/ gets the rule of the web server in use', () => {
+  const f = { cause: 'server-metadata' as const, evidence: ['GET https://example.com/.well-known/oauth-authorization-server: HTTP 403 (text/html)'] };
+  assert.deepEqual(wordpress(ROYAL, f).map((r) => /nginx/.test(r.title)), [false]);
+  assert.deepEqual(wordpress(ROYAL, f, 'nginx').map((r) => /nginx/.test(r.title)), [true]);
+  assert.equal(wordpress(ROYAL, f, 'cloudflare').length, 2);
+  assert.match(wordpress(ROYAL, { cause: 'resource-metadata', summary: 'The 401 points resource_metadata at https://example.com/.well-known/oauth-protected-resource, which answers HTTP 403 instead of JSON.' })[0].title, /open \/\.well-known/);
+  assert.equal(wordpress(ROYAL, { ...f, evidence: ['GET https://example.com/.well-known/x: HTTP 404'] })[0].title, 'What to change');
+});
+
+test('a closed REST API is opened for the MCP plugin only', () => {
+  const body = '{"code":"rest_not_logged_in","message":"You are not currently logged in."}';
+  const transport = { step: 'transport' as const, status: 'pass' as const, summary: 'ok', evidence: [`POST initialize: HTTP 401 ${body}`] };
+  const metadata = { ...transport, step: 'auth.server' as const, evidence: ['{"registration_endpoint":"https:\\/\\/example.com\\/wp-json\\/sign-in\\/v1\\/register"'] };
+  assert.match(wordpress(ROYAL, { cause: 'no-challenge', status: 'warn' }, undefined, [transport, metadata])[0].code!, /\^\/\(royal-mcp\|sign-in\)\/#.*rest_route/);
+  assert.match(wordpress(ROYAL, { cause: 'registration-error', evidence: [`POST https://example.com/wp-json/sign-in/v1/register: HTTP 401 ${body}`] })[0].code!, /sign-in/);
+  assert.doesNotMatch(JSON.stringify(wordpress(ROYAL, { cause: 'no-challenge' })), /rest_authentication_errors/);
+});
+
+test('a wrong WordPress address says whether WordPress answered', () => {
+  const f = (evidence: string) => wordpress('https://example.com/blog/wp-json/mcp/x', { cause: 'not-mcp', evidence: [evidence] })[0];
+  assert.match(f('HTTP 404 {"code":"rest_no_route"}').title, /nothing is registered/);
+  assert.match(f('HTTP 200 <html>').title, /permalinks/);
+  assert.match(f('HTTP 200 <html>').steps[0], /https:\/\/example\.com\/blog\/wp-json\//);
+});
+
+test('a plugin without OAuth gets both ways to sign in', () => {
+  const [r] = wordpress('https://example.com/wp-json/mcp/x', { cause: 'resource-metadata', summary: 'No protected resource metadata (RFC 9728) found.' });
+  assert.match(r.title, /way to sign in/);
+  assert.match(r.code!, /Basic/);
 });
 
 test("other hosts never get Anthropic's addresses", () => {
@@ -148,6 +208,13 @@ test('the loop offers sign-in when it reaches the sign-in page', async () => {
   const { code, logins } = await play([page, ok], ['']);
   assert.equal(code, 0);
   assert.deepEqual(logins, [false, true]);
+});
+
+test('when sign-in was tried and not completed, the loop shows the warnings that may explain it', async () => {
+  const [page, tried] = await Promise.all([reportFor(['signInPage']), reportFor(['signInPage'])]);
+  tried.findings.unshift({ step: 'auth.challenge', status: 'warn', cause: 'no-challenge', summary: 'No challenge.', fix: 'Send one.' });
+  const { out } = await play([page, tried], ['', 'q']);
+  assert.match(out, /Worth fixing too: No challenge/);
 });
 
 test('the loop says so when nothing changed', async () => {

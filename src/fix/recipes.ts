@@ -1,7 +1,8 @@
 // Fix recipes: the exact change for a cause, on a given stack.
 //
 // Checked against each project's documentation or source on 2026-12-23; the
-// SDK and nginx ones were also run (scripts/verify-recipes.ts). Where nothing
+// SDK, nginx, WordPress and LiteSpeed ones were also run (scripts/verify-*.ts,
+// and DECISIONS 27 for LiteSpeed). Where nothing
 // specific is known, the check's own fix is used, never a guess.
 import type { Cause, Finding, Report } from '../check/run.ts';
 import { ANTHROPIC_EGRESS, HOSTS, concreteRedirect } from '../hosts.ts';
@@ -39,7 +40,14 @@ const DOC = {
   awsScope: 'https://docs.aws.amazon.com/waf/latest/developerguide/waf-ai-security-example-scope-down.html',
   vercel: 'https://vercel.com/docs/vercel-firewall/vercel-waf/managed-rulesets',
   vercelProtection: 'https://vercel.com/docs/deployment-protection/methods-to-bypass-deployment-protection',
-  litespeed: 'https://docs.litespeedtech.com/lsws/cp/cpanel/recaptcha/',
+  litespeed: 'https://docs.openlitespeed.org/security/recaptcha/',
+  apacheAlias: 'https://httpd.apache.org/docs/2.4/mod/mod_alias.html#redirectmatch',
+  wpRest: 'https://developer.wordpress.org/rest-api/frequently-asked-questions/',
+  wpAuth: 'https://developer.wordpress.org/rest-api/using-the-rest-api/authentication/',
+  wpHeader: 'https://developer.wordpress.org/rest-api/frequently-asked-questions/#why-is-authentication-not-working',
+  wpPermalinks: 'https://wordpress.org/documentation/article/settings-permalinks-screen/',
+  wpNginx: 'https://developer.wordpress.org/advanced-administration/server/web-server/nginx/',
+  claudeHeaders: 'https://claude.com/docs/connectors/custom/add-unlisted#authenticate-with-request-headers',
   nginx: 'https://nginx.org/en/docs/http/ngx_http_proxy_module.html',
   ts2: 'https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/authorization.md',
   ts2Legacy: 'https://github.com/modelcontextprotocol/typescript-sdk/blob/main/docs/serving/legacy-clients.md',
@@ -140,19 +148,120 @@ function firewall(i: RecipeInput, v: Vars): Recipe[] {
 function botCheck(i: RecipeInput, v: Vars): Recipe[] {
   const vendor = i.finding.challenge;
   if (vendor !== 'litespeed') return firewall(vendor === 'cloudflare' || vendor === 'aws' ? { ...i, stack: { ...i.stack, edge: vendor } } : i, v);
-  const base = v.path.slice(1).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Not a rewrite rule: [E=verifycaptcha:off] did nothing against a server-wide CAPTCHA and brought one up in OpenLiteSpeed.
+  const allow = v.ranges?.map((r) => `${r}T`).join(', ');
   return [
     {
-      title: 'LiteSpeed: turn the CAPTCHA off for the MCP paths',
+      title: 'LiteSpeed: let the host past the CAPTCHA',
       steps: [
-        "Put the rules below at the top of the site's .htaccess, above the WordPress block if there is one.",
-        `If the CAPTCHA still appears, it is triggered before these rules run. Then only your hosting provider can change it: ask them to turn LiteSpeed CAPTCHA protection off for ${v.host} (LsRecaptcha 0 in the virtual host)${v.ranges ? `, or to exempt ${v.ranges.join(' and ')}` : ''}.`,
-        'Test from a network that has not visited the site. An address that passed the CAPTCHA is let through for a while.',
+        'A rule in .htaccess cannot turn this off, because the CAPTCHA is a setting of the whole server. On shared hosting, send your provider the message below.',
+        allow
+          ? `On your own server: WebAdmin console > Server > Security > Access Control > Allowed List. Keep what is there (normally ALL), add ${allow}, and restart LiteSpeed. The T at the end means trusted, and only trusted addresses skip the CAPTCHA.`
+          : 'On your own server: WebAdmin console > Server > Security > CAPTCHA Protection.',
+        'Do not test with curl: LiteSpeed lets it past the CAPTCHA.',
       ],
-      code: `<IfModule LiteSpeed>\nRewriteEngine On\nRewriteRule ^${base || '$'} - [E=verifycaptcha:off]\nRewriteRule ^\\.well-known/ - [E=verifycaptcha:off]\n</IfModule>`,
+      code: allow
+        ? `LiteSpeed shows its CAPTCHA to API clients of ${v.host} that cannot solve it. Please add these addresses to the server's Allowed List as trusted, with the T at the end: ${allow}`
+        : `LiteSpeed shows its CAPTCHA to API clients of ${v.host} that cannot solve it. Please turn CAPTCHA protection off for this site.`,
       docs: [DOC.litespeed],
     },
   ];
+}
+
+// ---------------------------------------------------------------- WordPress
+
+const HTACCESS_AUTH = 'RewriteEngine On\nRewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]';
+const APACHE_DOTFILES = '# In .htaccess, in place of: RedirectMatch 403 "/\\..*"\nRedirectMatch 403 "/\\.(?!well-known/).*"\n\n# In .htaccess, above: RewriteRule (^|/)\\. - [F]\nRewriteEngine On\nRewriteRule ^\\.well-known/ /index.php [L]';
+const NGINX_DOTFILES = '# In the server block. ^~ makes it win over: location ~ /\\. { deny all; }\nlocation ^~ /.well-known/ {\n    try_files $uri /index.php?$args;\n}';
+
+/** What goes wrong on WordPress sites. Run against real ones, except where a comment says otherwise: scripts/verify-wordpress.ts, DECISIONS 27. */
+function wordpress(i: RecipeInput, v: Vars): Recipe[] {
+  const { cause, summary, evidence = [] } = i.finding;
+  const server = (i.report.facts?.headers.server ?? '').toLowerCase();
+  const seen = [summary, ...evidence].join('\n');
+
+  const all = [i.report.url, ...i.report.findings.flatMap((f) => [f.summary, ...(f.evidence ?? [])])].join('\n');
+  if (/rest_(not_logged_in|cannot_access)/.test(cause === 'registration-error' ? seen : cause === 'no-challenge' ? all : '')) {
+    // Sign-in can live under another name than the MCP endpoint. JSON from PHP has \/ for /.
+    const names = [...new Set([...all.matchAll(/(?:\/wp-json\\?\/|rest_route=\/)([\w-]+)\\?\//g)].map((m) => m[1]))];
+    return [
+      {
+        title: 'WordPress: let the MCP plugin past the "logged-in users only" rule',
+        steps: [
+          'Something on the site closes the REST API to visitors, so the MCP plugin cannot start a sign-in. Search functions.php, wp-content/mu-plugins and your snippets for rest_authentication_errors. If a security plugin does it, exempt the MCP plugin in its settings.',
+          'If it is your own code, add this as the first line inside that function. The rest of the API stays closed, and the MCP plugin still checks sign-in itself.',
+        ],
+        code: `if ( preg_match( '#^/(${names.join('|') || '<namespace of the MCP plugin>'})/#', $GLOBALS['wp']->query_vars['rest_route'] ?? '' ) ) return $result;`,
+        docs: [DOC.wpRest],
+      },
+    ];
+  }
+
+  if ((cause === 'resource-metadata' || cause === 'server-metadata') && /\/\.well-known\/\S*( which answers|:) HTTP 403/.test(seen)) {
+    const known = server.startsWith('nginx') ? [NGINX_DOTFILES] : /^(apache|litespeed)/.test(server) ? [APACHE_DOTFILES] : [APACHE_DOTFILES, NGINX_DOTFILES];
+    return known.map((code) => ({
+      title: `WordPress on ${code === NGINX_DOTFILES ? 'nginx' : 'Apache or LiteSpeed'}: open /.well-known/`,
+      steps: [
+        'A rule that hides files starting with a dot usually hides /.well-known/ too, where sign-in starts. Keep the rule, and exempt that folder:',
+        'If you have no such rule, a security plugin or your hosting provider blocks the folder. Ask them to let /.well-known/ reach WordPress.',
+      ],
+      code,
+      docs: [code === NGINX_DOTFILES ? DOC.wpNginx : DOC.apacheAlias],
+    }));
+  }
+
+  // nginx and LiteSpeed pass the header on by themselves.
+  if (cause === 'token-refused' && !/^(nginx|litespeed)/.test(server)) {
+    return [
+      {
+        title: 'WordPress on Apache: pass the Authorization header to PHP',
+        steps: [
+          'The token probably never reached WordPress: Apache drops the Authorization header when PHP runs as FastCGI (PHP-FPM). WordPress has a rule against that, which is missing from some .htaccess files.',
+          'In WordPress, open Settings > Permalinks and press Save Changes. That writes the rule again. If WordPress cannot change .htaccess, put the lines below at its top.',
+          'To check, open Tools > Site Health: it says when the Authorization header is missing. If the header is there, the plugin itself refused the token.',
+        ],
+        code: HTACCESS_AUTH,
+        docs: [DOC.wpHeader],
+      },
+    ];
+  }
+
+  if (cause === 'resource-metadata' && summary.startsWith('No protected resource metadata') && i.finding.status === 'fail') {
+    const steps = [
+      `This plugin offers no OAuth sign-in at this address. The official MCP Adapter has none of its own. If your plugin has a setting for it, turn it on; otherwise add a plugin that brings it. Agent Connector for WP, for example, adds sign-in to the official adapter's address.`,
+      // Entering a header in the host comes from Claude's documentation; only the request itself was run.
+      `Without OAuth: create an application password under Users > Profile, for a user with no more rights than needed. In ${v.hostName}, add a request header named Authorization with the output of the command below as its value. Everyone who uses that connector then acts as that user.`,
+      'Application passwords need HTTPS, and Wordfence turns them off by default (its option is called "Disable WordPress application passwords").',
+    ];
+    return [{ title: 'WordPress: add a way to sign in', steps, code: `printf 'Basic %s\\n' "$(printf '%s' '<user>:<application password>' | base64 | tr -d '\\n')"`, docs: [...(i.report.host === 'claude' ? [DOC.claudeHeaders] : []), DOC.wpAuth, 'https://github.com/soflyy/agent-connector-for-wp'] }];
+  }
+
+  if (cause === 'not-mcp') {
+    const root = v.origin + (/^(.*)\/wp-json(\/|$)/.exec(v.path)?.[1] ?? '');
+    if (/rest_no_route/.test(seen)) {
+      return [
+        {
+          title: 'WordPress: nothing is registered at this address',
+          steps: [
+            'WordPress answers, but no plugin serves this path. Check that the MCP plugin is active and its MCP server is turned on, and copy the address from its settings.',
+            `${root}/wp-json/ lists every route the site has. Some plugins add theirs only over HTTPS.`,
+          ],
+          docs: [DOC.wpRest],
+        },
+      ];
+    }
+    return [
+      {
+        title: 'WordPress: turn on pretty permalinks',
+        steps: [
+          `Open ${root}/wp-json/ in a browser. If it shows a web page or "Not Found" instead of JSON, WordPress does not get these requests: go to Settings > Permalinks, choose anything except Plain, and press Save Changes.`,
+          'If it shows JSON, the address is wrong. Copy it from the settings of the MCP plugin.',
+        ],
+        docs: [DOC.wpPermalinks],
+      },
+    ];
+  }
+  return [];
 }
 
 // ---------------------------------------------------------------- SDK settings
@@ -334,6 +443,8 @@ export function recipesFor(i: RecipeInput): Recipe[] {
         : [],
     'no-refresh': () => refresh(i),
   };
+  const onWordPress = i.stack.wordpress ? wordpress(i, v) : [];
+  if (onWordPress.length) return onWordPress;
   const specific = (i.finding.cause && by[i.finding.cause]?.()) || [];
   if (specific.length) return specific;
   return [{ title: 'What to change', steps: [i.finding.fix || i.finding.why || i.finding.summary], docs: i.finding.docs ?? [] }];
