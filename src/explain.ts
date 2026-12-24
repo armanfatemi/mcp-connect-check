@@ -2,6 +2,7 @@
 // same list.
 import { ERRORS, type KnownError, type LikelyCause } from './errors.ts';
 import { wrap } from './report.ts';
+import { findMatches } from './web/match.ts';
 
 const OWNER: Record<string, string> = { 'claude-ai-mcp': 'anthropics', 'claude-code': 'anthropics', codex: 'openai' };
 
@@ -11,31 +12,8 @@ export function issueUrl(ref: string): string {
   return m ? `https://github.com/${OWNER[m[1]]}/${m[1]}/issues/${m[2]}` : ref;
 }
 
-/** Lower case, without punctuation, addresses and reference IDs, so that quoting does not matter. */
-export function normalize(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/https?:\/\/[^\s"'<>]+|\bofid_\w+/g, ' ')
-    .replace(/['’‘`´]/g, '')
-    .replace(/\bcould not\b/g, 'couldnt')
-    .replace(/\bdoes not\b/g, 'doesnt')
-    .replace(/\bdid not\b/g, 'didnt')
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim();
-}
-
-function pattern(phrase: string): RegExp {
-  return new RegExp(`\\b${phrase.replace(/ \* /g, ' (?:.{0,80} )?').replace(/\*/g, '\\w*')}\\b`);
-}
-
 /** Every known message or symptom in the text, exact messages first, then the longest match. */
-export function findErrors(text: string): KnownError[] {
-  const t = normalize(text);
-  return ERRORS.map((e) => ({ e, length: Math.max(0, ...e.match.filter((p) => pattern(p).test(t)).map((p) => p.length)) }))
-    .filter((x) => x.length > 0)
-    .sort((a, b) => Number(a.e.kind === 'symptom') - Number(b.e.kind === 'symptom') || b.length - a.length)
-    .map((x) => x.e);
-}
+export const findErrors = (text: string): KnownError[] => findMatches(ERRORS, text);
 
 function support(c: LikelyCause): string {
   if (c.confirmed.length) return `confirmed in ${c.confirmed.length} ${c.confirmed.length === 1 ? 'report' : 'reports'}`;
