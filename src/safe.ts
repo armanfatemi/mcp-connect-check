@@ -54,10 +54,15 @@ function decode(text: string): { bytes: string; from: number[]; to: number[] } {
   return { bytes: out.join(''), from, to };
 }
 
-/** Three words or more, most of them ordinary. A random value with a few "+" in it, which can mean spaces, is not that. */
+/**
+ * Three words or more, and ordinary words make up most of it. Counted in
+ * letters: a random value can have short pieces between its "+", which can mean
+ * spaces, but nearly all of a longer one being lowercase words does not happen by chance.
+ */
 function isSentence(value: string): boolean {
   const words = decode(value.slice(0, 5000)).bytes.split(/\s+/).filter(Boolean);
-  return words.length > 2 && words.filter((w) => /^\W*[A-Za-z]?[a-z]+\W*$/.test(w)).length > words.length / 2;
+  const letters = (list: string[]) => list.reduce((n, w) => n + w.length, 0);
+  return words.length > 2 && letters(words) >= 24 && letters(words.filter((w) => /^\W*[A-Za-z]?[a-z]+(?:[_'-][a-z]+)*\W*$/.test(w))) > 0.7 * letters(words);
 }
 
 /**

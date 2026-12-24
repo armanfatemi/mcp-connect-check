@@ -556,8 +556,8 @@ test('a server cannot blank out our words by giving them out as a token', () => 
     secrets.received(new Headers(), `{"access_token":"${token}"}`);
     assert.equal(secrets.hide(ours), ours);
   }
-  for (let i = 0; i < 2000; i++) {
-    const real = randomBytes(24).toString('base64');
+  const random = Array.from({ length: 5000 }, (_, i) => randomBytes(12 + (i % 40)).toString('base64'));
+  for (const real of ['i+a7f/xTNnND3t49p4lKV1TUsGd+zptv', 'ab+cd+ef+7Gh2Kq9LmZx41', ...random]) {
     const secrets = new Secrets();
     secrets.received(new Headers(), `{"access_token":"${real}"}`);
     assert.equal(secrets.hide(`got ${real}`), 'got <access_token>');
