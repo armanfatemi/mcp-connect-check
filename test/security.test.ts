@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import dns from 'node:dns/promises';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
@@ -533,4 +534,17 @@ test('the entered address is held to what it was: a name cannot change sides', a
   assert.equal(await connect(['10.0.0.1'], site, 'https://login.corp/x'), 'any');
   // VPN apps that answer DNS themselves use 198.18.0.0/15.
   assert.equal(await connect(['198.18.0.4'], site, 'https://login.example/x'), '198.18.0.4');
+});
+
+test('a server cannot fill the list of secrets, and what was sent is still hidden', () => {
+  const secrets = new Secrets();
+  const t0 = Date.now();
+  for (let n = 0; n < 20; n++) {
+    const long = Array.from({ length: 30 }, (_, i) => `"access_token":"${randomBytes(30_000).toString('hex')}${i}"`).join();
+    secrets.received(new Headers(), long);
+    secrets.received(new Headers(), Array.from({ length: 30_000 }, (_, i) => `"access_token":"token-${n}-${i}"`).join());
+  }
+  secrets.sent({ authorization: 'Bearer REAL-ACCESS-TOKEN' });
+  for (let n = 0; n < 50; n++) assert.equal(secrets.hide('wrong audience: REAL-ACCESS-TOKEN'), 'wrong audience: <access_token>');
+  assert.ok(Date.now() - t0 < 5000, `took ${Date.now() - t0} ms`);
 });

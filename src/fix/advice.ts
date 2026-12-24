@@ -27,7 +27,7 @@ export const ADVICE: Record<Cause, string> = {
   'sse-endpoint': 'Let the event stream name an address for messages on the public origin of the server, one that the proxy passes on. Better: serve Streamable HTTP.',
   blocked: 'Exempt the MCP path and /.well-known/ from the firewall rule that answers in place of the app.',
   'not-mcp': 'Find the path at which this project serves MCP, and make POST work there. The address that was entered may be the wrong one.',
-  'sign-in-forced': 'Answer 401 with a WWW-Authenticate header to requests without a token, not a login page or a redirect.',
+  'sign-in-forced': 'Ask for sign-in on the MCP endpoint too, or serve it under a hostname of its own, without sign-in metadata under /.well-known/.',
   'no-challenge': 'Answer 401 to requests without a token, with a WWW-Authenticate header whose resource_metadata names the protected resource metadata.',
   'resource-metadata': 'Serve the protected resource metadata (RFC 9728) as JSON at /.well-known/oauth-protected-resource, followed by the MCP path, without sign-in.',
   'resource-mismatch': 'Set "resource" in the protected resource metadata to the exact address that users enter.',

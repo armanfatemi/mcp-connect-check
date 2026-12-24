@@ -29,6 +29,8 @@ export const OWN_FIELDS: ReadonlySet<string> = new Set(['url', 'host', 'hostName
 
 /** Shorter pieces of a secret than this are not looked for: they turn up in ordinary text. */
 const PIECE = 8;
+/** So much of what answers give out is remembered, in values and in characters. An honest server gives out a few; what a request sends is always remembered. */
+const MAX_RECEIVED = { values: 1000, chars: 500_000 };
 const NAMED: Record<string, number> = { quot: 34, amp: 38, apos: 39, lt: 60, gt: 62 };
 const CODED = /%(?:25)*([0-9a-f]{2})|&(?:amp;)*(?:#x0*([0-9a-f]{1,6})|#0*(\d{1,7})|(quot|amp|apos|lt|gt));|\\+(?:u([0-9a-f]{4})|x([0-9a-f]{2}))?|[^]/giu;
 
@@ -60,6 +62,7 @@ export class Secrets {
   #whole = new Map<string, string>();
   #pieces = new Map<string, string>();
   #known: string;
+  #received = { values: 0, chars: 0 };
 
   /** `known`: text that is no secret, although a secret may contain parts of it, such as the client ID. */
   constructor(known = '') {
@@ -124,11 +127,17 @@ export class Secrets {
 
   /** Remember what an answer gave out. */
   received(headers: Headers, body: string): void {
-    this.#learn(headers.get('mcp-session-id'), '<session ID>');
-    this.#learn(/[?&]code=([^&#]+)/.exec(headers.get('location') ?? '')?.[1], '<code>');
+    const learn = (value: string | undefined | null, shownAs: string) => {
+      if (!value || this.#received.values >= MAX_RECEIVED.values || this.#received.chars + value.length > MAX_RECEIVED.chars) return;
+      this.#received.values++;
+      this.#received.chars += value.length;
+      this.#learn(value, shownAs);
+    };
+    learn(headers.get('mcp-session-id'), '<session ID>');
+    learn(/[?&]code=([^&#]+)/.exec(headers.get('location') ?? '')?.[1], '<code>');
     // The old SSE transport names the session in an address.
-    for (const m of body.matchAll(/[?&]session_?id=([^&\s"#]+)/gi)) this.#learn(m[1], '<session ID>');
-    for (const m of body.matchAll(/"(access_token|refresh_token|id_token|client_secret|registration_access_token)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) this.#learn(m[2], `<${m[1]}>`);
+    for (const m of body.matchAll(/[?&]session_?id=([^&\s"#]+)/gi)) learn(m[1], '<session ID>');
+    for (const m of body.matchAll(/"(access_token|refresh_token|id_token|client_secret|registration_access_token)"\s*:\s*"((?:[^"\\]|\\.)*)"/g)) learn(m[2], `<${m[1]}>`);
   }
 
   /** The server chooses these. Very short ones are no secret, and hiding them would garble the text. */
