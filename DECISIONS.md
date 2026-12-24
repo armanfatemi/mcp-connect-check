@@ -426,3 +426,32 @@ step-by-step questions, so these were made without asking.
     - Left out: Claude registers with `client_secret_post` when it is listed
       (claude-ai-mcp#1043). The check still registers as a public client, so it
       misses a server that lists this method and then refuses it.
+34. **The relay names what goes wrong after consent (2026-12-24).** "I approved,
+    and then nothing" had three confirmed causes that the relay blamed on the
+    host. Each is now a verdict of its own.
+    - **`form-action`** (claude-ai-mcp#815, confirmed by its reporter; in #683 a
+      maintainer only suggests it). Browsers differ on whether it applies to the
+      redirect after a form. Tried with local pages: Chromium 161 and WebKit
+      27.2 block it, for 302, 303 and 307, for POST and GET forms, after a
+      redirect within the server, and for a policy in a `<meta>` tag. Firefox
+      162 follows it. MDN's compatibility data says the same, and the HTML
+      standard repeats the check for every redirect of a navigation. So the
+      relay does not name this cause when the browser is Firefox.
+    - **307 and 308** (#250) count only when the redirect to the host answers a
+      POST. After a redirect with 302 the browser is on GET, and a 307 is fine.
+    - **`iss`** (#1154). In that report the server gave Claude's callback to
+      Google, so the relay never sees the callback. It sees the redirect to
+      Google, and that is what it reports. A missing `iss` counts only when the
+      metadata promises one, as RFC 9207 has it; no report shows it.
+    - These are verdicts only when no token request followed. Some hosts accept
+      a 307, and many servers send no `iss`.
+    - **Attempts.** Requests are grouped by state, code, token and session ID,
+      which stay in memory. Before, one connection that worked hid another that
+      failed. Discovery and registration cannot be grouped.
+    - **Compressed answers** are passed on unpacked. They used to go through
+      unread: the host then saw the server's own address in the metadata and
+      went past the relay, and a good answer was reported as missing.
+    - What the relay itself answered (server down, request too large) and a
+      client that left are no longer reported as the server's answer.
+    - The check warns about `form-action` on the first sign-in page only. The
+      page with the Approve button may come later, so this is not a failure.

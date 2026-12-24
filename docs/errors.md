@@ -33,6 +33,7 @@ No message, but a symptom:
 
 - [It works in Claude Code but not in claude.ai](#it-works-in-claude-code-but-not-in-claudeai)
 - [No request reaches my server](#no-request-reaches-my-server)
+- [I approved, and then nothing](#i-approved-and-then-nothing)
 - [A token is issued, then nothing](#a-token-is-issued-then-nothing)
 
 ## Couldn't reach the MCP server
@@ -79,8 +80,9 @@ If nothing is found, test from Google Cloud, the network Claude connects from: n
 3. The sign-in server refuses to turn the code into a token. With a client ID you typed in, the secret may be missing: GitHub always wants one. With Microsoft Entra: the resource and scope do not belong together, the callback is registered as "Web" and no secret is entered, or it is registered as "SPA", which never works. *(confirmed in 6 reports: [claude-ai-mcp#240](https://github.com/anthropics/claude-ai-mcp/issues/240), [claude-ai-mcp#517](https://github.com/anthropics/claude-ai-mcp/issues/517), [claude-ai-mcp#559](https://github.com/anthropics/claude-ai-mcp/issues/559), [claude-ai-mcp#894](https://github.com/anthropics/claude-ai-mcp/issues/894), [claude-ai-mcp#1000](https://github.com/anthropics/claude-ai-mcp/issues/1000), [claude-ai-mcp#1134](https://github.com/anthropics/claude-ai-mcp/issues/1134))*
 4. The MCP server or the sign-in server is on a port other than 443. Your browser reaches it, Claude does not. *(confirmed in 2 reports: [claude-ai-mcp#719](https://github.com/anthropics/claude-ai-mcp/issues/719), [claude-ai-mcp#1028](https://github.com/anthropics/claude-ai-mcp/issues/1028))*
 5. Your server does not name the scopes it needs, so Claude asks for every scope the sign-in server lists, and that is refused. *(confirmed in 1 report: [claude-ai-mcp#1084](https://github.com/anthropics/claude-ai-mcp/issues/1084))*
-6. The hostname works on your network only. Your browser can open the sign-in page, but Claude cannot reach the token endpoint. *(confirmed in 1 report: [claude-ai-mcp#124](https://github.com/anthropics/claude-ai-mcp/issues/124))*
-7. The server address redirects to another hostname, and the token is dropped on the way. *(not confirmed in a report we read; listed in Claude's troubleshooting page)*
+6. The browser returns to Claude with an iss that is not the issuer in your metadata, so Claude stops before it asks for a token. This happens when your server gives Claude's callback to Google or another provider, instead of one of its own. *(confirmed in 1 report: [claude-ai-mcp#1154](https://github.com/anthropics/claude-ai-mcp/issues/1154))*
+7. The hostname works on your network only. Your browser can open the sign-in page, but Claude cannot reach the token endpoint. *(confirmed in 1 report: [claude-ai-mcp#124](https://github.com/anthropics/claude-ai-mcp/issues/124))*
+8. The server address redirects to another hostname, and the token is dropped on the way. *(not confirmed in a report we read; listed in Claude's troubleshooting page)*
 
 **What it does not tell you:** It does not say that your password or permissions are wrong. In most of these reports sign-in itself had worked.
 
@@ -439,6 +441,30 @@ npx mcp-connect-check URL --from-cloud
 --from-cloud tests from Google Cloud, the network Claude connects from, and sends your hostname to globalping.io. It does not use the addresses of Claude itself, so a block on those stays invisible: ask your web host.
 
 **Seen in:** [claude-ai-mcp#541](https://github.com/anthropics/claude-ai-mcp/issues/541), [claude-ai-mcp#1458](https://github.com/anthropics/claude-ai-mcp/issues/1458). **Docs:** <https://claude.com/docs/connectors/building/troubleshooting>, <https://platform.claude.com/docs/en/api/ip-addresses>. Read on 2026-12-23.
+
+## I approved, and then nothing
+
+**Shown by:** Claude (claude.ai, Desktop, mobile)
+
+**When:** You pressed Approve on the sign-in page. The page seems to do nothing, or Claude says the sign-in did not finish, and your token endpoint gets no request.
+
+**Likely causes:**
+
+1. The consent page has a Content-Security-Policy with form-action, and it does not list https://claude.ai. Chrome, Edge and Safari then drop the redirect without a message. Firefox follows it. *(confirmed in 1 report: [claude-ai-mcp#815](https://github.com/anthropics/claude-ai-mcp/issues/815))*
+2. The consent form is answered with 307 or 308 (the default in Next.js and FastAPI), so the browser repeats the POST at Claude's callback, which says "Method Not Allowed". Use 302 or 303. *(confirmed in 1 report: [claude-ai-mcp#250](https://github.com/anthropics/claude-ai-mcp/issues/250))*
+3. The browser returns with an iss that is not the issuer in your metadata, for example because your server gave Claude's callback to Google. *(confirmed in 1 report: [claude-ai-mcp#1154](https://github.com/anthropics/claude-ai-mcp/issues/1154))*
+
+**What it does not tell you:** A redirect in your server log does not prove that the browser followed it.
+
+**Run this next:**
+
+```sh
+npx mcp-connect-check relay URL
+```
+
+The relay sits between Claude and your server. After one attempt it names each of these causes when it sees it.
+
+**Seen in:** [claude-ai-mcp#683](https://github.com/anthropics/claude-ai-mcp/issues/683), [claude-ai-mcp#815](https://github.com/anthropics/claude-ai-mcp/issues/815). **Docs:** <https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/form-action>, <https://www.rfc-editor.org/rfc/rfc9207>. Read on 2026-12-24.
 
 ## A token is issued, then nothing
 

@@ -19,6 +19,8 @@ export interface CallbackListener {
   redirectUri: string;
   /** Resolves with the callback URL, or undefined after the timeout. */
   wait(timeoutMs: number): Promise<URL | undefined>;
+  /** The browser came with a POST, as it does after a 307. */
+  posted(): boolean;
   close(): void;
 }
 
@@ -32,6 +34,7 @@ export async function listenForCallback(redirectUri: string): Promise<CallbackLi
   const want = new URL(redirectUri);
   let deliver: (u: URL) => void = () => {};
   const got = new Promise<URL>((r) => (deliver = r));
+  let posted = false;
   let port = Number(want.port || 80);
   const uri = () => `http://${want.hostname}:${port}${want.pathname}`;
   const handler: http.RequestListener = (req, res) => {
@@ -39,6 +42,7 @@ export async function listenForCallback(redirectUri: string): Promise<CallbackLi
     const ours = u.pathname === want.pathname && (u.searchParams.has('code') || u.searchParams.has('error'));
     res.writeHead(ours ? 200 : 404, { 'content-type': 'text/plain; charset=utf-8', connection: 'close' });
     res.end(ours ? 'Sign-in received. You can close this tab and go back to the terminal.' : 'Not found');
+    if (ours) posted ||= req.method === 'POST';
     if (ours) deliver(u);
   };
   const servers: http.Server[] = [];
@@ -57,6 +61,7 @@ export async function listenForCallback(redirectUri: string): Promise<CallbackLi
   if (want.hostname === 'localhost') await listen('::1').catch(() => {});
   return {
     redirectUri: uri(),
+    posted: () => posted,
     async wait(timeoutMs) {
       let timer: NodeJS.Timeout | undefined;
       const late = new Promise<undefined>((r) => (timer = setTimeout(() => r(undefined), timeoutMs)));

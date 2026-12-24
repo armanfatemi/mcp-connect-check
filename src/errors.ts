@@ -130,6 +130,11 @@ export const ERRORS: KnownError[] = [
         confirmed: ['claude-ai-mcp#1084'],
       },
       {
+        short: 'answer names another issuer',
+        text: 'The browser returns to Claude with an iss that is not the issuer in your metadata, so Claude stops before it asks for a token. This happens when your server gives Claude\'s callback to Google or another provider, instead of one of its own.',
+        confirmed: ['claude-ai-mcp#1154'],
+      },
+      {
         short: 'hostname not public',
         text: 'The hostname works on your network only. Your browser can open the sign-in page, but Claude cannot reach the token endpoint.',
         confirmed: ['claude-ai-mcp#124'],
@@ -581,6 +586,37 @@ export const ERRORS: KnownError[] = [
     seen: ['claude-ai-mcp#541', 'claude-ai-mcp#1458'],
     docs: [DOCS.claudeTroubleshooting, DOCS.claudeIps],
     checked,
+  },
+  {
+    id: 'approved-then-nothing',
+    kind: 'symptom',
+    heading: 'I approved, and then nothing',
+    app: CLAUDE,
+    when: 'You pressed Approve on the sign-in page. The page seems to do nothing, or Claude says the sign-in did not finish, and your token endpoint gets no request.',
+    match: ['approved * then nothing', 'approve * nothing', 'started connecting to * but didnt finish', 'never calls * token', 'never called * token', 'token * never called', 'method not allowed'],
+    causes: [
+      {
+        short: 'consent page blocks the way back',
+        text: 'The consent page has a Content-Security-Policy with form-action, and it does not list https://claude.ai. Chrome, Edge and Safari then drop the redirect without a message. Firefox follows it.',
+        confirmed: ['claude-ai-mcp#815'],
+      },
+      {
+        short: 'redirect with 307 or 308',
+        text: 'The consent form is answered with 307 or 308 (the default in Next.js and FastAPI), so the browser repeats the POST at Claude\'s callback, which says "Method Not Allowed". Use 302 or 303.',
+        confirmed: ['claude-ai-mcp#250'],
+      },
+      {
+        short: 'answer names another issuer',
+        text: 'The browser returns with an iss that is not the issuer in your metadata, for example because your server gave Claude\'s callback to Google.',
+        confirmed: ['claude-ai-mcp#1154'],
+      },
+    ],
+    notSaid: 'A redirect in your server log does not prove that the browser followed it.',
+    run: `${NPX} relay URL`,
+    then: 'The relay sits between Claude and your server. After one attempt it names each of these causes when it sees it.',
+    seen: ['claude-ai-mcp#683', 'claude-ai-mcp#815'],
+    docs: [DOCS.formAction, DOCS.rfc9207],
+    checked: '2026-12-24',
   },
   {
     id: 'token-then-nothing',
