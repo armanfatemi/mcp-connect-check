@@ -20,16 +20,16 @@ as: Claude custom connector (claude.ai, Desktop, mobile, Cowork)
 
   ok    reach          Reachable (HTTP 401 in 10 ms).
   FAIL  firewall       A firewall blocks the user agent Claude sends ("Claude-User"): POST /mcp returns 403 to it and 401 to a neutral one.
-                      Why: Claude sends "Claude-User". A bot or AI-crawler rule at your
-                      edge (AWS WAF Bot Control "CategoryAI", Cloudflare bot rules,
-                      ModSecurity) stops the request before your app sees it, so your
-                      app logs show nothing. Sign-in can succeed and the connection
-                      still fail, because OAuth and MCP requests carry different user
-                      agents.
-                      Fix: Exempt your MCP path and /.well-known/* from the bot rule, or
-                      allow Anthropic's egress ranges 160.79.104.0/21 and
-                      153.61.208.0/20. Check your edge or CDN logs, not your app logs,
-                      for the 403s.
+                      Why: The user agent is the name a program gives itself in each
+                      request. A rule against bots or AI crawlers (AWS WAF Bot Control
+                      "CategoryAI", Cloudflare bot rules, ModSecurity) stops requests
+                      with this name before your app sees them, so your app's log shows
+                      nothing. Sign-in can still work, because Claude uses another user
+                      agent for it.
+                      Fix: Exempt your MCP path and /.well-known/* from that rule, or
+                      allow the addresses Anthropic sends from, 160.79.104.0/21 and
+                      153.61.208.0/20. Look for the refused requests in the log of your
+                      firewall or CDN, not in your app's log.
                       (Host behaviour inferred from issue reports, not host documentation.)
                       Seen in: https://github.com/anthropics/claude-ai-mcp/issues/1320
                       Seen in: https://github.com/anthropics/claude-ai-mcp/issues/1244
@@ -364,20 +364,41 @@ post it all the same.
 
 ## Run it in CI
 
+To check every deployment, save this as `.github/workflows/mcp.yml` on your
+default branch. It runs when your hosting platform tells GitHub that a
+deployment is ready, as Vercel does:
+
 ```yaml
-- uses: armanfatemi/mcp-connect-check@v0.3.0
-  with:
-    url: https://preview.example.com/mcp
+name: MCP connect check
+on: deployment_status
+permissions: {}
+jobs:
+  check:
+    if: github.event.deployment_status.state == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: armanfatemi/mcp-connect-check@v0.3.0
+        with:
+          url: ${{ github.event.deployment_status.environment_url }}/mcp
 ```
 
-It checks every host, fails the job when one cannot connect, and adds the
-report to the job summary. By default it stops before client registration,
-so runs do not leave test clients on your server. Set `register: true` to
-include it.
+If you deploy from a workflow of your own, add only the `uses` step after the
+deploy step, with your address as `url`. The address must be public: a preview
+behind a login, such as Vercel's Deployment Protection, fails the check.
 
-A server that needs a client ID fails the job too. If you mean it to, create a
-client and set `client-id`. The check then stops at the sign-in page, so it
-takes no secret.
+It checks every host, fails the job when a step fails, and adds the report to
+the job summary. To check one host, set `host`, for example to `claude`.
+
+By default it stops before client registration, so runs do not leave test
+clients on your server. Each host then shows `stop`, and the job passes if
+nothing failed before that. **A server that refuses registration, or the host's
+callback address, still passes.** Set `register: true` to test those too. It
+goes no further than your sign-in page. To test the steps after it, run
+`--login` on your computer.
+
+A server that offers no registration at all needs a client ID, and fails the
+job. If you mean it to, create a client and set `client-id`. The check then stops
+at the sign-in page, so it takes no secret.
 
 ## See what a client really sends
 

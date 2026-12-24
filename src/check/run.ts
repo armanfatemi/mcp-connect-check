@@ -132,6 +132,8 @@ export interface Finding {
   docs?: string[];
   /** True when the host behaviour behind this finding is not documented by the host. */
   inferred?: boolean;
+  /** This page can stop the host after the person approves, which this check cannot see happen. */
+  suspect?: boolean;
   evidence?: string[];
 }
 
@@ -360,8 +362,8 @@ async function stepReach(c: Ctx): Promise<Finding> {
       status: 'fail',
       cause: 'https',
       summary: `The URL uses ${u.protocol.replace(':', '')}, not https.`,
-      why: 'Remote connectors are reached over HTTPS on port 443.',
-      fix: `Serve the MCP endpoint over HTTPS with a certificate from a public CA, and enter the https:// URL.${loopback ? ' To test a local server, use --allow-local.' : ''}`,
+      why: loopback ? `This address works only on your own computer. ${c.host.short} connects from the internet, and only over HTTPS on port 443.` : `${c.host.short} connects only over HTTPS, on port 443.`,
+      fix: `${loopback ? 'To test the server on your computer first, run the same command with --allow-local. Then serve' : 'Serve'} the MCP endpoint at a public address over HTTPS, with a certificate from a public CA, and enter that https:// URL.`,
       hosts: HOSTED,
       docs: [DOCS.claudeTroubleshooting],
     };
@@ -726,8 +728,8 @@ async function stepFirewall(c: Ctx): Promise<Finding> {
           status: 'fail',
           cause: 'ua-blocked',
           summary: `A firewall blocks the user agent ${c.host.short} sends ("${ua}"): ${t.label} returns ${host.status} to it and ${neutral.status} to a neutral one.`,
-          why: `${c.host.short} sends "${ua}". A bot or AI-crawler rule at your edge (AWS WAF Bot Control "CategoryAI", Cloudflare bot rules, ModSecurity) stops the request before your app sees it, so your app logs show nothing. Sign-in can succeed and the connection still fail, because OAuth and MCP requests carry different user agents.`,
-          fix: `Exempt your MCP path and /.well-known/* from the bot rule, or allow ${c.host.id === 'claude' ? `Anthropic's egress ranges ${ANTHROPIC_EGRESS}` : "the host's published egress ranges"}. Check your edge or CDN logs, not your app logs, for the 403s.`,
+          why: `The user agent is the name a program gives itself in each request. A rule against bots or AI crawlers (AWS WAF Bot Control "CategoryAI", Cloudflare bot rules, ModSecurity) stops requests with this name before your app sees them, so your app's log shows nothing.${c.host.oauthUserAgent && ua !== c.host.oauthUserAgent ? ` Sign-in can still work, because ${c.host.short} uses another user agent for it.` : ''}`,
+          fix: `Exempt your MCP path and /.well-known/* from that rule, or allow ${c.host.id === 'claude' ? `the addresses Anthropic sends from, ${ANTHROPIC_EGRESS}` : 'the addresses the host publishes'}. Look for the refused requests in the log of your firewall or CDN, not in your app's log.`,
           hosts: [c.host.id],
           sources: t.method === 'POST' && ua === c.host.oauthUserAgent ? src('mcpAsHttpx', 'wafClaudeUser') : src('wafClaudeUser', 'wafMozilla'),
           docs: [DOCS.claudeTroubleshooting, DOCS.claudeIps],
@@ -1152,7 +1154,7 @@ async function stepTransport(c: Ctx): Promise<Finding> {
         status: 'fail',
         cause: 'legacy-sse',
         endpoint,
-        summary: `This is a legacy HTTP+SSE server (2024-11-05 transport), and the host will speak Streamable HTTP to this URL.${endpoint ? ` An MCP server that ${c.host.short} can use answers at ${endpoint}.` : ''}`,
+        summary: `This is a legacy HTTP+SSE server (2024-11-05 transport), and ${c.host.short} will speak Streamable HTTP to this URL.${endpoint ? ` An MCP server that ${c.host.short} can use answers at ${endpoint}.` : ''}`,
         why: bySuffix
           ? 'Claude picks the old SSE transport only when the URL ends in /sse. For any other URL it POSTs to the endpoint, gets 404/405, and reports a generic failure, often "Couldn\'t register with … sign-in service".'
           : `${c.host.short} supports only Streamable HTTP.`,
@@ -1429,7 +1431,7 @@ async function getJson(c: Ctx, u: string, step: StepId = 'auth.server'): Promise
           status: 'fail',
           cause: 'ua-blocked',
           summary: `A firewall in front of ${host} blocks the user agent ${c.host.short} uses for sign-in ("${c.host.oauthUserAgent}"): ${u} returns ${r.status} to it and 200 to a neutral client.`,
-          why: `${c.host.short} fetches discovery documents and calls registration and token endpoints from its own servers with this user agent. A bot rule on the authorization server's host stops sign-in before it starts, even when the MCP server itself is reachable.`,
+          why: `The user agent is the name a program gives itself in each request. ${c.host.short} uses this one to read the sign-in documents, to register and to get a token. A bot rule there stops sign-in before it starts, even when the MCP server itself can be reached.`,
           fix: `Exempt /.well-known/*, the registration endpoint and the token endpoint on ${host} from bot and user-agent rules${c.host.id === 'claude' ? `, or allow Anthropic's egress ranges ${ANTHROPIC_EGRESS}` : ''}.`,
           hosts: [c.host.id],
           sources: src('wafClaudeUser', 'wafMozilla'),
@@ -1828,7 +1830,7 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
 function redirectUse(c: Ctx): string {
   const { shown, madeUpId } = c.callback!;
   if (c.client?.redirectUri) return `This is the callback you gave with --callback.`;
-  if (!c.host.perServer || shown === c.host.redirectUris[0]) return `${c.host.short} always sends ${c.redirectUri}.`;
+  if (!c.host.perServer || shown === c.host.redirectUris[0]) return c.host.redirectUris[0].includes('{port}') ? `${c.host.short} sends an address like ${c.redirectUri}. The port can change with every sign-in.` : `${c.host.short} always sends ${c.redirectUri}.`;
   if (!madeUpId) return `${c.host.short} sends ${c.redirectUri} to this server.`;
   return `${c.host.short} sends ${shown}, with an ID of its own for each server, because your authorization server does not identify itself in its answers (RFC 9207). This check used a made-up ID. If you allowed the exact address that ${c.host.short} shows for your server, ignore this. Servers published before these IDs keep ${c.host.redirectUris[0]}.`;
 }
@@ -1861,7 +1863,7 @@ async function stepAuthorize(c: Ctx): Promise<Finding> {
   const f = c.authorizeResult ?? (await authorizeRequest(c));
   const result = f.status === 'stop' && c.login ? await signIn(c, c.login) : f;
   if (!c.wayBack || result.status === 'fail') return result;
-  return { ...result, ...c.wayBack, status: result.status === 'pass' ? 'warn' : result.status, summary: `${result.summary} ${c.wayBack.summary}` };
+  return { ...result, ...c.wayBack, suspect: true, status: result.status === 'pass' ? 'warn' : result.status, summary: `${result.summary} ${c.wayBack.summary}` };
 }
 
 /** Would the browser get from this page back to the host? */
@@ -1871,7 +1873,7 @@ function lookAtWayBack(c: Ctx, page: URL, r: HttpResult): void {
   c.wayBack = {
     summary: `The Content-Security-Policy of this page does not let a form end at ${new URL(c.redirectUri!).host}: "${directive}".`,
     why: 'If this page has the Approve button, or a later page has the same policy, Chrome, Edge and Safari drop the redirect to the host without a message. Firefox follows it.',
-    fix: `Add the origin of ${c.redirectUri} to form-action on that page, or remove form-action there. To test the steps after sign-in, run again with --login.`,
+    fix: `Add ${/^https?:/.test(c.redirectUri!) ? new URL(c.redirectUri!).origin : c.redirectUri} to form-action on that page, or remove form-action there.${c.login ? '' : ' To test the steps after sign-in, run again with --login.'}`,
     sources: src('consentCsp'),
     docs: [DOCS.formAction],
   };
@@ -2335,7 +2337,7 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
       summary: `The refresh grant fails: ${r.ok ? `HTTP ${r.status} ${String(j?.error ?? '')} ${String(j?.error_description ?? '')}`.trim() : r.error?.message}.`,
       why:
         j?.error === 'invalid_client'
-          ? 'The host registered as a public client (no secret), but your authorization server demands client authentication on the refresh grant. Every refresh fails, so users are asked to reconnect daily even though a refresh token exists.'
+          ? 'The host registered as a public client (no secret), but your authorization server demands client authentication on the refresh grant. Every refresh fails, so users have to reconnect each time the token expires, even though a refresh token exists.'
           : 'If refresh fails the host falls back to asking the user to reconnect.',
       fix:
         j?.error === 'invalid_client'
@@ -2359,13 +2361,13 @@ function opaqueRefused(c: Ctx, r: HttpResult, evidence: string[]): Finding {
     step: 'initialize',
     status: 'fail',
     cause: 'token-refused',
-    summary: `Authenticated initialize failed: ${describe(r)}. The token is opaque, not a JWT.`,
+    summary: `Sign-in worked, but the server refused the first request with the new token: ${describe(r)}. The token is opaque, not a JWT.`,
     why: salesforce
       ? "Salesforce's MCP servers accept only JWT-based access tokens. The External Client App gives out opaque ones unless you change a setting."
-      : 'The server rejects the token it just issued. If it checks tokens as JWTs, it refuses every opaque one. Otherwise check the audience: the token must be accepted for the canonical MCP URL sent as resource.',
+      : 'An opaque token is a random text that only the sign-in server can check. A JWT is signed, so the MCP server can check it by itself. A server that expects a JWT refuses every opaque token. If yours does not, it may expect another audience: the address the token is meant for.',
     fix: salesforce
       ? 'In the External Client App, open Settings > OAuth Settings > Security, tick "Issue JSON Web Token (JWT)-based access tokens for named users", save, then disconnect and connect again.'
-      : 'Let the sign-in server issue JWT access tokens, or let the MCP server ask the sign-in server about each token (introspection). If it already does, accept tokens whose audience is the canonical server URL (lowercase host, no trailing slash, no default port).',
+      : 'Let the sign-in server issue JWT access tokens, or let the MCP server ask the sign-in server about each token (introspection). If it already does, accept tokens whose audience is the address of the MCP server (lowercase host, no slash at the end, no :443).',
     hosts: ALL_HOSTS,
     sources: src('salesforceJwt', 'salesforceJwtSetting'),
     docs: salesforce ? [DOCS.salesforceApp] : [DOCS.claudeTroubleshooting],
@@ -2391,16 +2393,16 @@ async function stepInitialize(c: Ctx): Promise<Finding> {
       step,
       status: 'fail',
       cause: blocked ? 'blocked-after-sign-in' : r.status === 401 ? 'token-refused' : 'initialize-error',
-      summary: `Authenticated initialize failed: ${describe(r)}.`,
+      summary: `Sign-in worked, but the first request after it (initialize) failed: ${describe(r)}.`,
       why: blocked
-        ? 'A 403 on the first authenticated request, after sign-in worked, is the signature of an edge rule that blocks the host\'s MCP user agent or IP.'
+        ? 'This usually means that a firewall or CDN in front of your server lets sign-in through, and then blocks the user agent or the addresses the host uses for MCP requests.'
         : r.status === 401
-          ? 'The server rejects the token it just issued. Check the audience: the token must be accepted for the canonical MCP URL sent as resource.'
+          ? 'The MCP server refuses the token that the sign-in server just issued. Often it expects another audience: the address the token is meant for.'
           : 'The first MCP request after sign-in must succeed.',
       fix: blocked
-        ? 'Check edge/CDN logs for the 403 and exempt the MCP path from bot rules.'
+        ? 'Look for the refused request in the log of your firewall or CDN, and exempt the MCP path from that rule.'
         : r.status === 401
-          ? 'Accept tokens whose audience is the canonical server URL (lowercase host, no trailing slash, no default port).'
+          ? 'Accept tokens whose audience is the address of the MCP server (lowercase host, no slash at the end, no :443).'
           : 'Return the JSON-RPC initialize result.',
       hosts: ALL_HOSTS,
       sources: blocked ? src('wafClaudeUser', 'wafAfterSignIn') : undefined,

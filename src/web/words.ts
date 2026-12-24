@@ -85,7 +85,8 @@ const toHost = (who: Draft['who']) => who === 'host' || who === 'firewall' || wh
 function letIn(c: Context): string {
   const from = c.id === 'claude' ? ` It is enough to allow the addresses of Anthropic, the company behind Claude: ${ANTHROPIC_EGRESS}.` : HOSTS[c.id].egressUrl ? ` It is enough to allow the addresses that OpenAI, the company behind ChatGPT, lists at ${HOSTS[c.id].egressUrl}` : '';
   const what = blockedElsewhere(c.f, c.host) ?? `${c.url} and everything under ${c.wellKnown}`;
-  return `Please let its requests to ${what} through.${from}`;
+  const signIn = c.f.step === 'auth.server' && !blockedElsewhere(c.f, c.host) ? ', and to the addresses for sign-in on the same site,' : '';
+  return `Please let its requests to ${what}${signIn} through.${from}`;
 }
 
 /** The block can be at a sign-in service on another host. */
@@ -407,7 +408,7 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
       title: minor ? 'The server writes its own address a little differently.' : 'The server gives a different address for itself than the one you entered.',
       why: minor ? `It says ${says}. The difference is small, and ${c.n} probably connects anyway. Some sign-in services are stricter.` : `It says ${says || 'nothing'}. ${c.n} compares the two, so that nobody can lead it to a wrong server.`,
       who: 'developer',
-      steps: [...(same && !minor ? [`Try the server's own version of the address in ${c.n}. It is shown below.`] : []), minor ? 'If you can connect, leave it as it is. If not, send the message below.' : 'If that is not possible, send the message below.'],
+      steps: [...(same && !minor ? [`Try the server's own version of the address in ${c.n}. It is shown below.`] : []), minor ? 'If you can connect, leave it as it is. If not, send the message below.' : same ? 'If that does not work, send the message below.' : 'Check that you entered the address of the right server. If you did, send the message below.'],
       enter: same && !minor ? says : undefined,
       ask: `The MCP server says that its address is ${says || '(empty)'}, but people enter ${c.url}. Please make "resource" in the protected resource metadata exactly the address that people enter.`,
     };

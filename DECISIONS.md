@@ -611,3 +611,16 @@ step-by-step questions, so these were made without asking.
     - Known and not fixed: a relay recording still shows a code written in an
       unusual form (after `;` instead of `?` or `&`) and a secret inside
       `error_description`. We have not seen either from a real server.
+41. **Texts read by people who did not know the tool (2026-12-24).** Four roles
+    were played against 32 faults of the probe server: a developer, the owner of
+    a WordPress site, a CI user, and someone whose connection fails after approval.
+    - `--host all` marks a host as `stop`, not `ok`, when the run ended before
+      the last step. With `--no-register`, the action's default, a server that
+      refuses registration looked fine. The exit code stays 0: nothing failed.
+    - A sign-in page whose `form-action` can stop the host is still a warning
+      (35), but `fix` no longer calls it "No problem found", and a run with any
+      warning no longer ends with "no problems found".
+    - `fix` refuses options it used to ignore. `--no-register` was one of them,
+      so it registered a client that the person had asked it not to.
+    - When the sign-in server blocks the host, the firewall recipe names the
+      registration and token endpoints. It named only the MCP path before.

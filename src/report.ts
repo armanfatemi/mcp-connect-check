@@ -17,6 +17,8 @@ export function wrap(text: string, indent: string, width = 88): string {
   return lines.map((l) => indent + l).join('\n');
 }
 
+const warnings = (r: Report) => r.findings.filter((f) => f.status === 'warn' || f.suspect).map((f) => f.step);
+
 export function formatText(r: Report, verbose = false): string {
   const out: string[] = [];
   out.push(`mcp-connect-check ${r.url}`);
@@ -41,6 +43,7 @@ export function formatText(r: Report, verbose = false): string {
   if (r.verdict === 'fail') out.push(`Result: fails at "${r.failedStep}". Fix that first, then run again.`);
   else if (r.verdict === 'needs-client-id') out.push(`Result: ${HOSTS[r.host].short} needs a client ID for this server. That is a setting to fill in, not a fault in the server.`);
   else if (r.verdict === 'stopped') out.push('Result: no failure found up to where this run stopped.');
+  else if (warnings(r).length) out.push(`Result: no step failed for ${r.hostName}, but read the warnings above: ${warnings(r).join(', ')}.`);
   else out.push(`Result: no problems found for ${r.hostName}.`);
   return out.join('\n');
 }
@@ -51,10 +54,10 @@ export function formatSummary(reports: Report[]): string {
   const seen = new Set<string>();
   const details: string[] = [];
   for (const r of reports) {
-    const warns = r.findings.filter((f) => f.status === 'warn').map((f) => f.step);
+    const warns = warnings(r);
     const need = r.verdict === 'needs-client-id';
-    const mark = r.verdict === 'fail' ? 'FAIL' : need ? 'need' : warns.length ? 'warn' : 'ok  ';
-    const what = r.verdict === 'fail' ? `fails at "${r.failedStep}"` : need ? 'needs a client ID' : r.verdict === 'stopped' ? `no failure up to ${r.findings.at(-1)!.step}` : 'no problems found';
+    const mark = r.verdict === 'fail' ? 'FAIL' : need ? 'need' : warns.length ? 'warn' : r.verdict === 'stopped' ? 'stop' : 'ok  ';
+    const what = r.verdict === 'fail' ? `fails at "${r.failedStep}"` : need ? 'needs a client ID' : r.verdict === 'stopped' ? `no failure before "${r.findings.at(-1)!.step}", the rest was not tested` : 'no problems found';
     out.push(`  ${mark}  ${r.host.padEnd(12)} ${what}${warns.length ? ` (warnings: ${warns.join(', ')})` : ''}`);
     const failing = r.findings.at(-1)!;
     // The same missing registration reads almost alike for every host: show it once.
