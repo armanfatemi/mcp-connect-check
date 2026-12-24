@@ -46,6 +46,8 @@ export interface HostProfile {
   perServer?: { redirectUri: string; cimdClientId: string };
   /** Uses CIMD only if the AS lists one of these in token_endpoint_auth_methods_supported. Not set: no such rule. */
   cimdAuth?: string[];
+  /** Registers with this method, not as a public client, if the AS lists it. Not set: always "none", or not known. */
+  registersWith?: 'client_secret_post';
   /** Where a person can type in a client ID they got from the sign-in server. Not set: the host has no such field. */
   typedClient?: TypedClient;
   /** The version in the `initialize` it sends. */
@@ -80,6 +82,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
     redirectUris: ['https://claude.ai/api/mcp/auth_callback'],
     cimdClientId: 'https://claude.ai/oauth/mcp-oauth-client-metadata',
     cimdAuth: ['none'],
+    registersWith: 'client_secret_post',
     typedClient: { where: 'under "OAuth client" when you add the connector (to change a saved one, remove it and add it again)', secret: 'post' },
     protocolVersion: '2025-11-25',
     // Documented: it asks first, but "some Claude connections" send `initialize` without asking.
@@ -102,6 +105,7 @@ export const HOSTS: Record<HostId, HostProfile> = {
       oauthUserAgent: 'https://github.com/anthropics/claude-ai-mcp/issues/1320',
       protocolVersion: 'https://github.com/anthropics/claude-ai-mcp/issues/1214',
       typedSecret: 'https://github.com/anthropics/claude-ai-mcp/issues/667',
+      registersWith: 'https://github.com/anthropics/claude-ai-mcp/issues/1043',
     },
   },
   'claude-code': {

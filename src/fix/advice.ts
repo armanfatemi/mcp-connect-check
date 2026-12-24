@@ -41,6 +41,7 @@ export const ADVICE: Record<Cause, string> = {
   'client-refused': 'Compare the client ID, the secret and the way the secret is sent with the settings of this client at the sign-in server.',
   'client-grant': 'Allow the client to use the grants authorization_code and refresh_token.',
   'registration-error': 'Accept a dynamic client registration for a public client (token_endpoint_auth_method "none"), and answer 201 with a client_id.',
+  'method-refused': 'Make token_endpoint_auth_methods_supported list only what the registration endpoint accepts: "none" alone if it registers public clients only. Or accept client_secret_post there, and return a client_secret.',
   'redirect-refused': "Allow the host's callback address for this client.",
   'loopback-refused': 'Accept loopback callbacks (http://localhost and http://127.0.0.1) with any port.',
   'authorize-error': 'Accept the authorization request, and send the browser back by GET (302 or 303) with code and an unchanged state.',
@@ -51,6 +52,7 @@ export const ADVICE: Record<Cause, string> = {
   'token-refused': 'Accept the tokens that the sign-in server issues. Check the audience, the issuer and whether the token is a JWT.',
   'blocked-after-sign-in': "Exempt the MCP path from the rule that blocks the host's user agent or addresses.",
   'tools-hang': 'Answer `tools/list`. Look for a session kept in the memory of one instance, and for a proxy that buffers the answer.',
-  'tools-error': 'Answer `tools/list` with a valid list of tools. The log of the server shows why it does not.',
+  'tools-error': 'Answer `tools/list` with HTTP 200 and a valid list of tools. The log of the server shows why it does not.',
+  'tool-schema': 'Give the inputSchema of every tool "type": "object" at the top level, and every array parameter "items".',
   capability: 'Advertise only the capabilities that the server answers, and answer all that it advertises.',
 };

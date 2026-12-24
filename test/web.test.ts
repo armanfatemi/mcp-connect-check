@@ -314,7 +314,7 @@ test('a command to copy cannot carry a second one', () => {
 });
 
 /** What only shows after sign-in, which this page never does. */
-const AFTER_SIGN_IN = new Set<Cause>(['registration-error', 'redirect-refused', 'loopback-refused', 'authorize-error', 'token-form', 'token-error', 'no-refresh', 'refresh-refused', 'token-refused', 'blocked-after-sign-in', 'client-refused', 'client-grant']);
+const AFTER_SIGN_IN = new Set<Cause>(['registration-error', 'method-refused', 'redirect-refused', 'loopback-refused', 'authorize-error', 'token-form', 'token-error', 'no-refresh', 'refresh-refused', 'token-refused', 'blocked-after-sign-in', 'client-refused', 'client-grant']);
 const report = (f: Partial<Finding>, r: Partial<Report> = {}): Report => ({
   url: 'https://site.example/mcp',
   host: 'claude',

@@ -480,6 +480,12 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
     ...developer(c),
     ask: 'The MCP server accepts the connection, but answers tools/list with an error. This is often a lost session. Please make it answer without one, or share sessions between all instances.',
   }),
+  'tool-schema': (c) => ({
+    title: 'One of the tools is described in a way that some apps do not accept.',
+    why: 'Tools are what an app can do with your server. Some versions of some apps then show none of them, not even the good ones. If you see the tools, there is nothing to do.',
+    ...developer(c),
+    ask: 'A tool of the MCP server has an input schema that some apps refuse, and they may then drop all tools. Please give every inputSchema "type": "object" at the top level, and every array parameter "items".',
+  }),
   'sign-in-forced': (c) => ({
     title: `${c.n} may ask you to sign in, although the server is open.`,
     why: `Another program at ${c.host} offers a sign-in. ${c.n} finds it, and thinks that it belongs to this server too. If you can connect, there is nothing to do.`,

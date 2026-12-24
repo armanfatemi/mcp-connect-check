@@ -32,6 +32,7 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'trycloudflare.com address': { text: 'The server has a temporary trycloudflare.com address. The connection often breaks off after sign-in with those.', finds: ['quick-tunnel'] },
   'your account has no access': { text: 'Your account on that service is not allowed to use it with Claude.', finds: [] },
   'registration refused or rate limited': { text: 'The sign-in service does not accept Claude as a new app, or got too many requests.', finds: ['no-registration', 'needs-client-id'] },
+  'a listed sign-in method is refused': { text: 'The sign-in service says that it takes apps with a password of their own, and then refuses Claude when it asks for one. This page cannot see that. Whoever runs the sign-in service can.', finds: [] },
   'address is not the MCP endpoint': { text: 'The address is not the exact address of the MCP server. Often its last part is missing, such as /mcp.', finds: ['not-mcp', 'legacy-sse', 'url-redirect', 'redirect-to-http'] },
   'sign-in documents missing or wrong': {
     text: 'The information about how to sign in is missing, or belongs to another address than the one you entered.',
@@ -62,6 +63,9 @@ export const PLAIN_CAUSES: Record<string, PlainCause> = {
   'consent page blocks the way back': { text: 'The page where you approve does not let your browser go back to Claude. Chrome, Edge and Safari then do nothing, without saying so. Trying it once in Firefox shows whether this is it.', finds: [] },
   'redirect with 307 or 308': { text: 'Your server sends you back to Claude in a way that Claude does not accept. You may see "Method Not Allowed".', finds: [] },
   'answer names another issuer': { text: 'When you come back from the sign-in, the answer carries the name of another service than Claude expects, so Claude stops.', finds: [] },
+  'Google client not marked for AI agents': { text: 'Google lets an app use these servers only if a box is ticked in the settings of its access: "Use this client for an AI-powered agent".', finds: [] },
+  'tool list sent with an error status': { text: 'The server sends its list of tools, but marks it as an error, so the app throws it away. Google does this when its MCP service is not switched on for your project.', finds: [] },
+  'an array parameter without items': { text: 'One tool does not say what a list it takes is made of. VS Code can then refuse it, or stop the whole chat.', finds: ['tool-schema'] },
   'firewall blocks Claude first': { text: "A firewall, or your web host, stops Claude before your site sees it. Look at the firewall's own log.", finds: ['ua-blocked', 'bot-challenge', 'blocked', 'cloud-blocked'] },
 };
 
@@ -79,6 +83,8 @@ export const PLAIN_MESSAGES: Record<string, { means: string; host?: HostId }> = 
   'server-not-responding': { means: 'Your server is probably not down. In the reports it was up, and the connection failed for another reason.' },
   'bad-gateway': { means: 'A single request got lost on the way. Often the same request works a moment later.' },
   'no-dynamic-registration': { means: 'This is often not a fault. Many services want you to create the access for the app yourself.', host: 'claude-code' },
+  'tools-fetch-failed': { means: 'Claude Code is connected, and often you did sign in. What failed is the next step, asking which tools there are.', host: 'claude-code' },
+  'array-must-have-items': { means: 'VS Code reached the server and got its tools. It does not accept how one of them is described.', host: 'vscode' },
   'codex-handshake': { means: 'Codex could not start a conversation with the server. The useful part of the message comes after this text.', host: 'codex' },
   'does-not-implement-oauth': { means: 'ChatGPT did not find out how to sign in. It also says this when a firewall blocked its question.', host: 'chatgpt' },
   'works-in-claude-code': { means: 'Claude Code connects from your own computer. Claude on the web connects from the internet, so a firewall can treat the two differently.' },

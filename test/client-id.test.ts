@@ -408,3 +408,37 @@ test('programs this starts do not get the secret', { skip: process.platform === 
     await probe.close();
   }
 });
+
+test('a refusal is blamed on the method only if it is about the method', async () => {
+  // The second registration, with a secret, runs into a limit, a firewall or a crash.
+  for (const [status, type, body] of [[429, 'application/json', '{"error":"too_many_requests"}'], [403, 'text/html', '<html><body>Access denied</body></html>'], [503, 'text/plain', 'busy']] as const) {
+    const probe = await startProbe({
+      faults: ['noCimd'],
+      intercept: (_req, res, b) => {
+        if ((b as { token_endpoint_auth_method?: string })?.token_endpoint_auth_method !== 'client_secret_post') return false;
+        res.writeHead(status, { 'content-type': type }).end(body);
+        return true;
+      },
+    });
+    try {
+      const r = await runCheck(probe.url, { host: 'claude', allowLocal: true, timeoutMs: 1500 });
+      assert.equal(r.verdict, 'pass', `${status}: ${formatText(r)}`);
+    } finally {
+      await probe.close();
+    }
+  }
+});
+
+test('--no-register registers no client with a secret either, and the secret of a test client is not shown', async () => {
+  for (const noRegister of [true, false]) {
+    const probe = await startProbe({ faults: ['noCimd'] });
+    try {
+      const r = await runCheck(probe.url, { host: 'claude', allowLocal: true, timeoutMs: 1500, noRegister });
+      const asked = probe.log.filter((e) => e.path === '/register').map((e) => (e.body as { token_endpoint_auth_method: string }).token_endpoint_auth_method);
+      assert.equal(asked.filter((m) => m === 'client_secret_post').length, noRegister ? 0 : 1);
+      assert.doesNotMatch(JSON.stringify(r), /client_secret\\*":\\*"(?!<)/);
+    } finally {
+      await probe.close();
+    }
+  }
+});

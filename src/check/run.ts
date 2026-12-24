@@ -30,13 +30,14 @@ import {
   type ReqOptions,
   type RpcMessage,
 } from './http.ts';
-import { SECRET_ENV, clientAuth, explainRefusal, googleError, isJwt, isMicrosoft, providerName, safeForSecret, secretForms, type ManualClient, type Refusal } from './client.ts';
+import { GOOGLE_AGENT, SECRET_ENV, clientAuth, explainRefusal, googleError, isGoogleApi, isJwt, isMicrosoft, providerName, safeForSecret, secretForms, type ManualClient, type Refusal } from './client.ts';
 import { CLOUD_FIX, cloudFinding, cloudReach, type CloudOptions } from './cloud.ts';
 import { isLoopback, listenForCallback, parsePasted, type LoginOptions } from '../login.ts';
 import { formActionBlocks, policiesOf } from '../consent.ts';
 import { OWN_FIELDS, Secrets, mapStrings } from '../safe.ts';
 import { DOCS, SOURCES, type SourceKey } from './sources.ts';
 import { openSse, type SseStream } from './sse.ts';
+import { oddSchemas } from './tools.ts';
 
 /** need: nothing is broken, but the host cannot connect until a person enters a client ID. */
 export type Status = 'pass' | 'fail' | 'warn' | 'skip' | 'stop' | 'need';
@@ -97,6 +98,7 @@ export const CAUSES = [
   'client-refused',
   'client-grant',
   'registration-error',
+  'method-refused',
   'redirect-refused',
   'loopback-refused',
   'authorize-error',
@@ -108,6 +110,7 @@ export const CAUSES = [
   'blocked-after-sign-in',
   'tools-hang',
   'tools-error',
+  'tool-schema',
   'capability',
 ] as const;
 export type Cause = (typeof CAUSES)[number];
@@ -1713,7 +1716,7 @@ function concreteCallback(c: Ctx, shown: string): string {
   return `${shown.replace(':3118', '')} (${c.host.id === 'claude-code' ? 'with the port you pass as --callback-port' : 'with any port'})`;
 }
 
-async function registerWith(c: Ctx, redirect: string): Promise<{ r: HttpResult; body?: Record<string, unknown> }> {
+async function registerWith(c: Ctx, redirect: string, method = 'none'): Promise<{ r: HttpResult; body?: Record<string, unknown> }> {
   const r = await request(String(c.as!.registration_endpoint), {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/json' },
@@ -1722,7 +1725,7 @@ async function registerWith(c: Ctx, redirect: string): Promise<{ r: HttpResult; 
       redirect_uris: [redirect],
       grant_types: ['authorization_code', 'refresh_token'],
       response_types: ['code'],
-      token_endpoint_auth_method: 'none',
+      token_endpoint_auth_method: method,
     }),
     userAgent: c.host.oauthUserAgent,
     timeoutMs: c.timeoutMs,
@@ -1771,6 +1774,25 @@ async function stepRedirect(c: Ctx): Promise<Finding> {
     if (ok && v === primary) c.clientId = String(body!.client_id);
   }
   const own = results.find((x) => x.uri === primary)!;
+  const method = c.host.registersWith;
+  const methods = c.as!.token_endpoint_auth_methods_supported;
+  if (method && Array.isArray(methods) && methods.includes(method) && !own.closed) {
+    // The same registration again, changed only in the method, so a different answer is about the method.
+    const { r, body } = await registerWith(c, primary, method);
+    evidence.push(`The same with token_endpoint_auth_method=${method}: ${describe(r)}`);
+    const taken = (r.status === 200 || r.status === 201) && typeof body?.client_id === 'string';
+    if (own.ok && r.status >= 400 && r.status < 500 && ![408, 425, 429].includes(r.status) && !looksBlocked(r)) return methodRefused(c, method, methods.includes('none'), String(body?.error_description ?? body?.error ?? `HTTP ${r.status}`), evidence);
+    if (!own.ok && taken) {
+      return {
+        step,
+        status: 'stop',
+        summary: `Your sign-in server registers ${c.host.short} only as a client with a secret. ${c.host.short} asks for one here, so that works. The steps after it were not tested.`,
+        why: 'This check goes on only with a client that has no secret, and your server refused that one.',
+        fix: `To test the rest, create a client yourself and run again with --client-id <id> --login.`,
+        evidence,
+      };
+    }
+  }
   // RFC 7591: 401 means that registration needs a token from the operator. Salesforce answers this way.
   if (c.host.typedClient && results.every((x) => x.closed)) return needsClientId(c, 'does not let just anyone register', evidence);
   if (!own.ok) {
@@ -2354,6 +2376,39 @@ async function stepRefresh(c: Ctx): Promise<Finding> {
   return { step, status: 'pass', summary: `Refresh works${typeof j.refresh_token === 'string' ? ' and rotates the refresh token' : ''}.`, evidence };
 }
 
+/** The server lists a way to authenticate that its registration endpoint does not take. */
+function methodRefused(c: Ctx, method: string, noneListed: boolean, said: string, evidence: string[]): Finding {
+  return {
+    step: 'register',
+    status: 'fail',
+    cause: 'method-refused',
+    summary: `The sign-in server lists "${method}", but refuses to register a client that asks for it: ${said}.`,
+    why: `${c.host.short} reads token_endpoint_auth_methods_supported and registers with ${method} when it is listed. The same registration with "none" was accepted, so hosts that ask for no secret, such as Claude Code, still connect.`,
+    fix: `Take the methods that registration refuses out of token_endpoint_auth_methods_supported${noneListed ? ' and leave "none"' : ', and list "none"'}. Or accept ${method} at the registration endpoint, and return a client_secret. Without a change to the server, a client created by hand and entered in ${c.host.short} may work.`,
+    hosts: [c.host.id],
+    sources: src('methodRefused', 'methodRefusedToo'),
+    docs: [DOCS.rfc7591],
+    inferred: true,
+    evidence,
+  };
+}
+
+/** 401 from Google's own servers to a token that Google just gave out. */
+function googleRefused(step: StepId, what: string, evidence: string[]): Finding {
+  return {
+    step,
+    status: 'fail',
+    cause: 'token-refused',
+    summary: `Sign-in worked, but Google's MCP server refuses the token at ${what} (HTTP 401).`,
+    why: "Google's Workspace MCP servers refuse every token of an OAuth client that is not marked for AI agents, and call it an invalid token. The answer does not say whether that is the reason here, but Google's guide names it first.",
+    fix: `In the Google Cloud console, open Google Auth Platform > Clients > your client, tick "${GOOGLE_AGENT}" and save. Then disconnect and sign in again. If the box cannot be ticked, create a new client with it. If it was ticked already, compare the scopes and the enabled APIs with Google's guide.`,
+    hosts: ALL_HOSTS,
+    sources: src('googleAgentClient'),
+    docs: [DOCS.googleWorkspaceMcp],
+    evidence,
+  };
+}
+
 /** 401 to a token that is not a JWT. Servers that check tokens on their own can read nothing else. */
 function opaqueRefused(c: Ctx, r: HttpResult, evidence: string[]): Finding {
   const salesforce = providerName(c.as?.issuer) === 'Salesforce';
@@ -2388,6 +2443,7 @@ async function stepInitialize(c: Ctx): Promise<Finding> {
   if (vendor) return challenged(c, step, 'The first request after sign-in', r, vendor, evidence);
   if (r.status !== 200 || !msg?.result) {
     const blocked = looksBlocked(r);
+    if (r.status === 401 && c.accessToken && isGoogleApi(c.url)) return googleRefused(step, 'initialize', evidence);
     if (r.status === 401 && !isJwt(c.accessToken ?? '')) return opaqueRefused(c, r, evidence);
     return {
       step,
@@ -2456,6 +2512,38 @@ async function stepToolsList(c: Ctx): Promise<Finding> {
   return { ...f, status: 'warn', inferred: true, evidence: [...(f.evidence ?? []), 'The same after initialize:', ...(old.evidence ?? [])] };
 }
 
+/** A valid list in which one tool can make a host drop them all. */
+function toolSchemas(c: Ctx, tools: unknown[], evidence: string[]): Finding | undefined {
+  const { notObject, noItems } = oddSchemas(tools);
+  const name = (n: string) => JSON.stringify(n.length > 60 ? `${n.slice(0, 60)}…` : n);
+  const some = (all: string[]) => `${all.slice(0, 3).map(name).join(', ')}${all.length > 3 ? ` and ${all.length - 3} more` : ''}`;
+  const base = { step: 'tools.list' as const, status: 'warn' as const, cause: 'tool-schema' as const, evidence };
+  if (notObject.length) {
+    return {
+      ...base,
+      summary: `tools/list returned ${tools.length} tools, but the inputSchema of ${some(notObject)} is not of "type": "object".`,
+      why: 'The MCP specification requires that type at the top level. Claude Code before 2.1.341 then showed no tools at all, not even the good ones. Newer versions leave out only these tools. Clients built on the MCP Python SDK 2 can fail on the whole list. What other hosts do is not known.',
+      fix: 'Add "type": "object" at the top level of the inputSchema. An anyOf or oneOf there (from a union in zod or pydantic) can stay next to it.',
+      hosts: ['claude-code'],
+      sources: src('schemaNotObject', 'schemaPythonClient'),
+      docs: [DOCS.specTools],
+      inferred: true,
+    };
+  }
+  if (c.host.id === 'vscode' && noItems.length) {
+    return {
+      ...base,
+      summary: `tools/list returned ${tools.length} tools, but ${some(noItems)} ${noItems.length === 1 ? 'has' : 'have'} an array parameter without "items".`,
+      why: 'Such a schema is valid, but Copilot in VS Code can refuse it with "tool parameters array type must have items". In some versions chat then stops working while the server is on. VS Code 1.148 and later handle it better.',
+      fix: 'Say in the schema what the array holds, for example "items": {"type": "string"}. Until then, people can turn these tools off in the tool picker of VS Code.',
+      hosts: ['vscode'],
+      sources: src('schemaNoItems'),
+      docs: [DOCS.vscodeMcp],
+      inferred: true,
+    };
+  }
+}
+
 async function listTools(c: Ctx): Promise<Finding> {
   const step: StepId = 'tools.list';
   const evidence: string[] = [];
@@ -2497,6 +2585,21 @@ async function listTools(c: Ctx): Promise<Finding> {
       evidence,
     };
   }
+  if (r.status === 401 && c.accessToken) {
+    if (isGoogleApi(c.url)) return googleRefused(step, 'tools/list', evidence);
+    return {
+      step,
+      status: 'fail',
+      cause: 'token-refused',
+      summary: `Sign-in worked and ${opening} succeeded, but tools/list refuses the token: ${describe(r)}.`,
+      why: `${opening} may be open to everyone, so this can be the first request for which the server reads the token.`,
+      fix: 'Accept the tokens that your sign-in server issues for this address. Check the audience, the issuer, the expiry and the scopes that the MCP server expects.',
+      hosts: ALL_HOSTS,
+      sources: src('googleAgentClient'),
+      docs: [DOCS.claudeTroubleshooting],
+      evidence,
+    };
+  }
   if (!msg || msg.error || !Array.isArray(msg.result?.tools)) {
     const got = msg?.error ? `${msg.error.code} ${msg.error.message}` : describe(r);
     if (c.modern) {
@@ -2528,12 +2631,32 @@ async function listTools(c: Ctx): Promise<Finding> {
     };
   }
   const tools = msg.result!.tools as unknown[];
+  if (r.status < 200 || r.status > 299) {
+    const google = isGoogleApi(c.url);
+    return {
+      step,
+      status: 'fail',
+      cause: 'tools-error',
+      summary: `tools/list returned ${tools.length} tools, but with HTTP ${r.status}, so the host throws the list away.`,
+      why: `Clients look at the status first. Claude Code then shows "tools fetch failed", or asks to sign in again, which does not help.${google ? ' Google answers like this when the MCP API is not enabled in the Google Cloud project that owns the client.' : ''}`,
+      fix: google
+        ? "In the Google Cloud project that owns your client, enable both the MCP API of this product (such as Gmail MCP API) and the product's own API (such as Gmail API). For a server that is still in preview, enroll the project in the Google Workspace Developer Preview. Then sign in again."
+        : `Answer tools/list with HTTP 200. If the ${r.status} is meant, send a JSON-RPC error that says why, without a result. Look for a gateway or a permission check that sets the status.`,
+      hosts: ALL_HOSTS,
+      sources: src('toolsWithErrorStatus'),
+      docs: google ? [DOCS.googleWorkspaceMcp] : [DOCS.specTransport],
+      inferred: true,
+      evidence,
+    };
+  }
   if (n?.ok && n.status !== 202 && n.status !== 200) {
     return { step, status: 'warn', summary: `tools/list returned ${tools.length} tools, but notifications/initialized got HTTP ${n.status} (expected 202).`, evidence };
   }
   if (tools.length === 0) {
     return { step, status: 'warn', summary: 'tools/list returned an empty list; the host will show no tools.', evidence };
   }
+  const odd = toolSchemas(c, tools, evidence);
+  if (odd) return odd;
   return { step, status: 'pass', summary: `tools/list returned ${tools.length} tool${tools.length === 1 ? '' : 's'}.`, evidence };
 }
 

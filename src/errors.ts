@@ -197,8 +197,8 @@ export const ERRORS: KnownError[] = [
     causes: [
       {
         short: 'registration refused or rate limited',
-        text: 'The sign-in server refused the registration: too many requests (429), sign-up by apps is not open to everyone (Salesforce), or it lists settings that it then does not accept.',
-        confirmed: ['claude-ai-mcp#413', 'claude-ai-mcp#436', 'claude-ai-mcp#794', 'claude-ai-mcp#983', 'claude-ai-mcp#1043', 'claude-ai-mcp#1114'],
+        text: 'The sign-in server refused the registration: too many requests (429), or sign-up by apps is not open to everyone (Salesforce).',
+        confirmed: ['claude-ai-mcp#413', 'claude-ai-mcp#436', 'claude-ai-mcp#794', 'claude-ai-mcp#983', 'claude-ai-mcp#1114'],
       },
       {
         short: 'address is not the MCP endpoint',
@@ -219,6 +219,11 @@ export const ERRORS: KnownError[] = [
         short: 'firewall blocks Claude',
         text: 'A firewall or hosting platform answers 403 to Claude, including on the registration request.',
         confirmed: ['claude-ai-mcp#594', 'claude-ai-mcp#824'],
+      },
+      {
+        short: 'a listed sign-in method is refused',
+        text: 'The sign-in server lists client_secret_post in token_endpoint_auth_methods_supported, so Claude registers with it, but the server registers only clients without a secret. List only "none", or accept the method.',
+        confirmed: ['claude-ai-mcp#1043', 'ai-budget-assistant#931'],
       },
     ],
     notSaid: 'It does not say that registration is the problem. Claude also tries to register when it found no sign-in details at all, and then shows this message.',
@@ -297,6 +302,11 @@ export const ERRORS: KnownError[] = [
         short: 'client ID not allowed',
         text: 'The client ID entered in the connector may not be used for this server. One Microsoft Dataverse connector used an ID that belongs to another Microsoft connector; registering its own Entra app fixed it. The page itself showed "Couldn\'t reach" there; this text was in the answer behind it.',
         confirmed: ['claude-ai-mcp#1255'],
+      },
+      {
+        short: 'a listed sign-in method is refused',
+        text: 'The sign-in server lists client_secret_post, and then refuses to register Claude with it. Claude Code still connects, because it asks for no secret.',
+        confirmed: ['https://github.com/memroot/plugins/issues/15'],
       },
       {
         short: "Claude's request never arrived",
@@ -442,6 +452,54 @@ export const ERRORS: KnownError[] = [
     seen: ['claude-code#18009', 'claude-code#3433', 'codex#15818', 'https://code.claude.com/docs/en/mcp'],
     docs: ['https://code.claude.com/docs/en/mcp', DOCS.codexMcp],
     checked,
+  },
+  {
+    id: 'tools-fetch-failed',
+    kind: 'message',
+    heading: 'connected · tools fetch failed',
+    app: 'Claude Code',
+    when: 'In /mcp, next to a server, often right after "Authentication successful". The tools are missing, and calls ask you to sign in again.',
+    match: ['tools fetch failed'],
+    causes: [
+      {
+        short: 'Google client not marked for AI agents',
+        text: "Google's Workspace MCP servers (Gmail, Calendar, Drive and others) answer 401 invalid_token to clients without this setting. In the Google Cloud console, open the client, tick \"Use this client for an AI-powered agent\", save, and sign in again.",
+        confirmed: ['claude-code#112640'],
+      },
+      {
+        short: 'tool list sent with an error status',
+        text: 'The server answers tools/list with the tools, but with an HTTP error status, and Claude Code throws them away. Google does this with 403 while the MCP API is not enabled in your Google Cloud project, or the project is not in the preview program that a server needs.',
+        confirmed: ['claude-code#112072'],
+      },
+    ],
+    notSaid: 'It does not give the HTTP status. It does not say that you have to sign in again, although a tool call may ask for that.',
+    run: `${NPX} URL --host claude-code --login`,
+    then: 'For a server that needs a client ID, such as those of Google, add --client-id. The check shows which status the tool list came with.',
+    seen: ['claude-code#112640', 'claude-code#112072'],
+    docs: [DOCS.googleWorkspaceMcp, DOCS.claudeCodeMcp],
+    checked: '2026-12-24',
+  },
+  {
+    id: 'array-must-have-items',
+    kind: 'message',
+    heading: 'tool parameters array type must have items',
+    full: 'Failed to validate tool [name]: Error: tool parameters array type must have items',
+    app: 'VS Code (Copilot chat)',
+    when: 'In chat, once the server has started and its tools were found. In some versions no message works while the server is on, not even one that has nothing to do with it.',
+    match: ['array type must have items'],
+    causes: [
+      {
+        short: 'an array parameter without items',
+        text: 'A parameter of the tool is declared as {"type": "array"} without "items". Add what the array holds, for example "items": {"type": "string"}. If the server is not yours, turn the named tool off in the tool picker, or update VS Code: 1.148 and later handle it better.',
+        confirmed: ['vscode#325618', 'cms#20329', 'godot-mcp#31'],
+      },
+    ],
+    notSaid: 'It names one tool, but there can be more. The connection and the sign-in are fine.',
+    run: `${NPX} URL --host vscode`,
+    then: 'If the server needs sign-in, add --login: the tools are only visible after it.',
+    seen: ['vscode#325618', 'cms#20329'],
+    docs: [DOCS.vscodeMcp],
+    checked: '2026-12-24',
   },
   {
     id: 'codex-handshake',
