@@ -608,6 +608,6 @@ step-by-step questions, so these were made without asking.
       blank out the reason and the fix by giving them out as a token. It can
       still hide single long words, with a visible mark.
     - The relay passes on an empty answer that is marked as compressed.
-    - Left as they are, because the relay's address list is shared rarely and
-      these forms were never seen: a code after `;` instead of `?` or `&`, and
-      a secret inside `error_description`.
+    - Known and not fixed: a relay recording still shows a code written in an
+      unusual form (after `;` instead of `?` or `&`) and a secret inside
+      `error_description`. We have not seen either from a real server.
