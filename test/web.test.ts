@@ -4,7 +4,11 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { startProbe, type Fault, type ProbeOptions } from '../src/probe/server.ts';
 import { parseAddress, startWeb, type WebOptions } from '../src/web/server.ts';
-import { command, type Message } from '../src/web/view.ts';
+import { CAUSES, type Cause, type Finding, type Report } from '../src/check/run.ts';
+import { ERRORS } from '../src/errors.ts';
+import { PLAIN_CAUSES, PLAIN_MESSAGES } from '../src/web/messages.ts';
+import { PAGE } from '../src/web/page.ts';
+import { command, resultView, stepView, type Message } from '../src/web/view.ts';
 import { fakeDnsServer } from './dns.ts';
 
 type Web = Awaited<ReturnType<typeof startWeb>>;
@@ -58,7 +62,8 @@ async function server(handler: http.RequestListener) {
 test('a server without sign-in is checked to the end', async () => {
   const { result, messages } = await against([], false);
   assert.equal(result.verdict, 'pass');
-  assert.equal(result.next, undefined);
+  assert.equal(result.next?.command, undefined);
+  assert.match(result.next!.letter!.text, /160\.79\.104\.0/, 'a block this page cannot see is still possible');
   assert.ok(messages.some((m) => m.type === 'step' && m.step.id === 'tools.list' && m.step.status === 'pass'));
 });
 
@@ -273,14 +278,17 @@ test('the page allows no inline code and nothing from elsewhere', async () => {
   const csp = String(page.headers['content-security-policy']);
   assert.match(csp, /default-src 'none'/);
   assert.doesNotMatch(csp, /unsafe|\*|https?:/);
-  assert.doesNotMatch(page.text, /<style|\sstyle=|\son\w+=|<script(?![^>]*\ssrc=)|(src|href)="https?:(?!\/\/github\.com)/);
-  for (const [, path] of page.text.matchAll(/(?:src|href)="(?!https?:)([^"]+)"/g)) {
+  assert.doesNotMatch(page.text, /<style|\sstyle=|\son\w+=|<script(?![^>]*\ssrc=)|\ssrc="https?:|<link[^>]*"https?:/);
+  for (const [, path] of page.text.matchAll(/(?:src|href)="(?!https?:|#)([^"]+)"/g)) {
     const r = await get(`/${path}`);
     assert.equal(r.status, 200, path);
     assert.ok(r.headers['content-security-policy'], path);
   }
   const script = (await get('/client.js')).text;
-  assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML|^import /m);
+  assert.doesNotMatch(script, /innerHTML|insertAdjacentHTML/);
+  const imports = [...script.matchAll(/^import .*from '\.(\/[^']+)'/gm)].map((m) => m[1]);
+  assert.deepEqual(imports, ['/match.js']);
+  for (const p of imports) assert.doesNotMatch((await get(p)).text, /^import /m);
   for (const p of ['/nope', '/constructor', '/../package.json']) assert.equal((await get(p)).status, 404, p);
 });
 
@@ -295,4 +303,97 @@ test('addresses are read as people type them', () => {
 test('a command to copy cannot carry a second one', () => {
   assert.equal(command('https://a.example/mcp', 'claude'), 'npx mcp-connect-check https://a.example/mcp');
   assert.equal(command("https://a.example/?a=1&b=$(id)'; rm", 'cursor'), "npx mcp-connect-check 'https://a.example/?a=1&b=$(id)%27; rm' --host cursor");
+});
+
+/** What only shows after sign-in, which this page never does. */
+const AFTER_SIGN_IN = new Set<Cause>(['registration-error', 'redirect-refused', 'loopback-refused', 'authorize-error', 'token-form', 'token-error', 'no-refresh', 'refresh-refused', 'token-refused', 'blocked-after-sign-in', 'client-refused', 'client-grant']);
+const report = (f: Partial<Finding>, r: Partial<Report> = {}): Report => ({
+  url: 'https://site.example/mcp',
+  host: 'claude',
+  hostName: 'Claude',
+  verdict: 'fail',
+  findings: [{ step: 'transport', status: 'fail', summary: 'TECHNICAL', ...f }],
+  notes: [],
+  ...r,
+});
+const view = (r: Report) => resultView(r, r.url, false);
+// "OAuth client" in quotes is what Claude's own field is called.
+const JARGON = /(?<!")OAuth(?!,)|user.agent|\bedge\b|metadata|WWW-Authenticate|JSON|\bRFC\b|\bWAF\b|well-known\/|\b40[134]\b|initialize|tools\/list/i;
+
+test('every cause the page can find has plain words, who has to act, and what to do', () => {
+  for (const cause of CAUSES.filter((c) => !AFTER_SIGN_IN.has(c))) {
+    for (const status of ['fail', 'warn'] as const) {
+      const a = status === 'fail' ? view(report({ cause })).problem! : view(report({ cause, status }, { verdict: 'pass' })).warnings[0];
+      assert.notEqual(a.title, 'This page could not finish the check.', cause);
+      assert.notEqual(a.title, 'Something here is unusual.', cause);
+      assert.doesNotMatch([a.title, a.why, a.who, ...a.steps].join(' '), JARGON, cause);
+      assert.match(a.who, /You|host|built|service|account/, cause);
+      assert.ok(a.steps.length > 0, cause);
+      assert.equal(a.steps.some((s) => /message below/.test(s)) && !a.letter, false, `${cause} promises a message`);
+      assert.equal(a.saw, 'TECHNICAL', 'the exact words stay available');
+    }
+  }
+});
+
+test('on WordPress the advice names WordPress, and a closed site is not blamed on the plugin', () => {
+  const url = 'https://site.example/wp-json/mcp/v1/server';
+  const wp = (f: Partial<Finding>) => view(report(f, { url })).problem!;
+  assert.match(wp({ cause: 'resource-metadata', step: 'auth.resource', summary: 'No protected resource metadata (RFC 9728) found.' }).title, /MCP plugin gives Claude no way to sign in/);
+  assert.match(wp({ cause: 'resource-metadata', step: 'auth.resource', summary: 'x', evidence: ['GET https://site.example/.well-known/oauth-protected-resource: HTTP 403'] }).title, /hides the information/);
+  assert.match(wp({ cause: 'not-mcp', summary: 'POST initialize got HTTP 404' }).steps.join(' '), /Settings > Permalinks/);
+  const seen: Finding[] = [
+    { step: 'transport', status: 'pass', summary: 'ok', evidence: ['POST initialize: HTTP 401 {"code":"rest_not_logged_in"}'] },
+    { step: 'auth.challenge', status: 'warn', cause: 'no-challenge', summary: 'no challenge' },
+    { step: 'auth.resource', status: 'fail', cause: 'resource-metadata', summary: 'No protected resource metadata (RFC 9728) found.' },
+  ];
+  const r = view({ ...report({}, { url }), findings: seen });
+  assert.match(r.problem!.title, /closed to Claude before it can sign in/);
+  assert.equal(r.problem!.letter!.to, 'whoever built your site');
+  assert.deepEqual(r.warnings, [], 'one fault gives one answer');
+});
+
+test('a server fault is not called a wrong address, and a block elsewhere names the sign-in service', () => {
+  assert.match(view(report({ cause: 'not-mcp', summary: 'POST initialize got HTTP 502; expected 200' })).problem!.title, /error of its own/);
+  const a = view(report({ cause: 'ua-blocked', step: 'auth.server', summary: 'A firewall in front of login.example blocks the user agent Claude uses for sign-in' })).problem!;
+  assert.match(a.who, /sign-in service/);
+  assert.match(a.letter!.text, /https:\/\/login\.example\//);
+  assert.doesNotMatch(a.letter!.text, /everything under/);
+});
+
+test('a server that needs a client ID is not called broken, and says which callback to enter', () => {
+  const need = (host: 'claude' | 'chatgpt', redirectUri: string) => view(report({ step: 'register', status: 'need', cause: 'needs-client-id' }, { host, verdict: 'needs-client-id', facts: { headers: {}, redirectUri } }));
+  const r = need('claude', 'https://claude.ai/api/mcp/auth_callback');
+  assert.match(r.lead, /Nothing is broken/);
+  assert.deepEqual(r.causes, ['needs-client-id']);
+  assert.match(r.problem!.steps.join(' '), /enter https:\/\/claude\.ai\/api\/mcp\/auth_callback\./);
+  assert.match(r.next!.command!, /--client-id YOUR_CLIENT_ID --login/);
+  assert.match(need('chatgpt', 'https://chatgpt.com/connector/oauth/{callback_id}').problem!.letter!.text, /the one that ChatGPT shows for your server/);
+});
+
+test('a message to send holds no secrets', () => {
+  const key = 'sk4f9a8b7c6d5e4f3a2b1';
+  for (const cause of CAUSES.filter((c) => !AFTER_SIGN_IN.has(c))) {
+    const r = view(report({ cause, summary: `GET https://site.example/${key}/mcp?token=hunter2 Bearer abcdefghijk` }, { url: `https://site.example/${key}/mcp?api_key=hunter2` }));
+    assert.doesNotMatch(r.problem!.letter?.text ?? '', new RegExp(`${key}|hunter2|abcdefghijk`), cause);
+  }
+  const pass = view(report({ status: 'pass' }, { verdict: 'pass', url: `https://site.example/${key}/mcp?api_key=hunter2` }));
+  assert.doesNotMatch(pass.next!.letter!.text, new RegExp(`${key}|hunter2`));
+});
+
+test('step texts are plain, with the exact words next to them', () => {
+  const s = stepView({ step: 'auth.resource', status: 'pass', summary: 'Protected resource metadata OK' }, 'claude');
+  assert.doesNotMatch(s.plain, JARGON);
+  assert.equal(s.summary, 'Protected resource metadata OK');
+});
+
+test('every known message is on the page, in plain words and with its own address', () => {
+  const used = new Set(ERRORS.flatMap((e) => e.causes.map((c) => c.short)));
+  assert.deepEqual([...used].sort(), Object.keys(PLAIN_CAUSES).sort());
+  assert.deepEqual(ERRORS.map((e) => e.id).sort(), Object.keys(PLAIN_MESSAGES).sort());
+  const ids = [...PAGE.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length, 'an id is used twice');
+  for (const e of ERRORS) {
+    assert.ok(ids.includes(e.id) && PAGE.includes(`href="#${e.id}"`), e.id);
+    for (const c of e.causes) assert.ok(PLAIN_CAUSES[c.short].finds.every((f) => !AFTER_SIGN_IN.has(f)), c.short);
+  }
 });

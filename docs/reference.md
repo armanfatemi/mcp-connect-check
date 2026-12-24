@@ -71,7 +71,12 @@ Result: no problems found for Claude custom connector (claude.ai, Desktop, mobil
 ## In your browser
 
 `npx mcp-connect-check web` serves the check as a page at
-`http://127.0.0.1:8788/`.
+`http://127.0.0.1:8788/`. It uses plainer words than the command line, and shows
+the exact ones on request.
+
+It can also start from an error message. Each known message has its own address,
+such as `http://127.0.0.1:8788/#could-not-reach`. The text you paste stays in your
+browser.
 
 The page never registers a client and never signs in. A server without sign-in
 is checked to the end. For one with sign-in, the page shows the command that

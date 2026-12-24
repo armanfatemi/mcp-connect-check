@@ -112,8 +112,8 @@ export const HOSTS: Record<HostId, HostProfile> = {
     redirectUris: ['http://localhost:{port}/callback'],
     cimdClientId: 'https://claude.ai/oauth/claude-code-client-metadata',
     cimdAuth: ['none'],
-    // Sent to servers that do not support 2026-07-28, which it asks for first (documented from v2.1.323).
     typedClient: { where: 'with claude mcp add --client-id <id> --client-secret --callback-port <port>', secret: 'sdk' },
+    // Sent to servers that do not support 2026-07-28, which it asks for first (documented from v2.1.323).
     protocolVersion: '2025-11-25',
     // The fallback was also tried with 2.1.323 to 2.1.358 against local servers (DECISIONS.md, 32).
     opens: { first: 'server/discover', modernOnly: 'works' },
