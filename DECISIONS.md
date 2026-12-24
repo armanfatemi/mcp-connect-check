@@ -478,3 +478,36 @@ step-by-step questions, so these were made without asking.
       client that left are no longer reported as the server's answer.
     - The check warns about `form-action` on the first sign-in page only. The
       page with the Approve button may come later, so this is not a failure.
+36. **Recipes for n8n and Home Assistant (2026-12-24).** Of the self-hosted
+    products in "can't connect" reports since June 2026, these two came up most
+    and have confirmed causes. Reproduced in Docker with n8n 3.7.5 (partly also
+    2.47.7) and Home Assistant 2026.12.3, both behind Caddy.
+    - Neither names itself in a header. n8n is known by its path
+      `/mcp-server/http`, its error texts, its sign-in addresses, or its port
+      5678 in the metadata; Home Assistant by its own error format at
+      `/api/mcp`, its metadata, or `.HA_VERSION` in the folder. `/api/mcp` alone
+      is not enough, because many apps use it.
+    - What we said before was wrong or no help: n8n's "Authorization data is
+      wrong!" was called a firewall, an address on localhost was to be "served"
+      there, and Home Assistant was told to put "" in `authorization_servers`.
+    - n8n needs two variables. `N8N_EDITOR_BASE_URL` alone leaves MCP Server
+      Triggers on localhost. `WEBHOOK_URL` alone is enough for one hostname, but
+      both keep working when the two differ.
+    - Home Assistant needs both its external URL and `X-Forwarded-Proto`. Tested
+      by hand: Caddy and Traefik send it, nginx and Apache do not by themselves.
+    - **New warning for Claude, `sign-in-forced`:** the server is open, but its
+      origin has sign-in metadata. Claude then asks for a sign-in
+      (claude-ai-mcp#713; n8n documents it). It was a pass before. It stays a
+      warning: we cannot see from outside whether Claude insists.
+    - Any other server that sends hosts to localhost now gets "Tell the server
+      its public address".
+    - `scripts/verify-self-hosted.ts` runs each case: fail before, then sign in
+      and list the tools as Claude, ChatGPT and Claude Code. The check runs in
+      a container, because the products compare hostnames and Claude wants 443.
+    - From documentation or source only: entering a header in Claude and in
+      Claude Code, the menu names, Home Assistant's YAML for versions before
+      2026.8, and that Claude stops asking once the metadata is gone.
+    - Left out: Traefik, Caddy, Nginx Proxy Manager and Cloudflare Tunnel as
+      products (they appear as the setting, not as the cause), Supabase and
+      Cloudflare Workers (the reports are about the hosted service, which needs
+      an account).

@@ -2,7 +2,7 @@
 // text: the page never treats any of it as HTML.
 import type { Cause, Finding, Report, Status, StepId } from '../check/run.ts';
 import { recipesFor, type Recipe } from '../fix/recipes.ts';
-import { detectEdge, detectIdp, detectWordPress, type ProjectKind } from '../fix/stack.ts';
+import { detectEdge, detectIdp, detectSelfHosted, detectWordPress, type ProjectKind } from '../fix/stack.ts';
 import { HOSTS, type HostId } from '../hosts.ts';
 import { likelySide, shareableMarkdown } from '../share.ts';
 import { STEPS, hiddenBlock, skipped, wordsFor, type Letter, type Words } from './words.ts';
@@ -63,10 +63,10 @@ function named(x: Recipe, host: HostId): Recipe {
 }
 
 function advice(f: Finding, r: Report): Advice {
-  const stack = { edge: detectEdge(r.facts?.headers ?? {}), idp: detectIdp(r.facts?.issuer), projects: [], wordpress: detectWordPress(r.facts?.headers ?? {}, r.url) };
+  const stack = { edge: detectEdge(r.facts?.headers ?? {}), idp: detectIdp(r.facts?.issuer), projects: [], wordpress: detectWordPress(r.facts?.headers ?? {}, r.url), selfHosted: detectSelfHosted(r) };
   const recipes = recipesFor({ finding: f, report: r, stack });
   const known = new Set(recipes.map((x) => x.title));
-  const perSdk = (stack.wordpress ? [] : SDKS).flatMap((kind) => recipesFor({ finding: f, report: r, stack: { ...stack, projects: [{ kind, file: '' }] } })).filter((x) => !known.has(x.title));
+  const perSdk = (stack.wordpress || stack.selfHosted ? [] : SDKS).flatMap((kind) => recipesFor({ finding: f, report: r, stack: { ...stack, projects: [{ kind, file: '' }] } })).filter((x) => !known.has(x.title));
   return {
     ...wordsFor(f, r, stack, recipes),
     saw: f.summary,

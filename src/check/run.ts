@@ -74,6 +74,7 @@ export const CAUSES = [
   'legacy-sse',
   'blocked',
   'not-mcp',
+  'sign-in-forced',
   'no-challenge',
   'resource-metadata',
   'resource-mismatch',
@@ -990,6 +991,31 @@ async function stepTransport(c: Ctx): Promise<Finding> {
   };
 }
 
+/** claude.ai looks for sign-in metadata even when the server is open, and then insists on a sign-in. */
+async function stepOpen(c: Ctx): Promise<Finding> {
+  const step: StepId = 'auth.challenge';
+  if (c.host.id === 'claude') {
+    for (const u of asMetadataUrls(c.url.origin)) {
+      const { r, j } = await getJson(c, u, step);
+      if (typeof j?.authorization_endpoint !== 'string') continue;
+      return {
+        step,
+        status: 'warn',
+        cause: 'sign-in-forced',
+        summary: `The server needs no sign-in, but ${c.url.origin} offers one (${new URL(u).pathname}). Claude may insist on it.`,
+        why: 'People report that Claude asks for a sign-in, or fails, when an open MCP server shares its hostname with a sign-in server. n8n documents the same.',
+        fix: 'Ask for sign-in on the MCP endpoint too, or serve it on a hostname of its own, without sign-in metadata under /.well-known/.',
+        hosts: ['claude'],
+        inferred: true,
+        sources: src('forcedSignIn'),
+        docs: [DOCS.claudeAuth],
+        evidence: [`GET ${u}: ${describe(r)}`],
+      };
+    }
+  }
+  return { step, status: 'skip', summary: 'No sign-in required.' };
+}
+
 async function stepChallenge(c: Ctx): Promise<Finding> {
   const step: StepId = 'auth.challenge';
   const w = c.wwwAuth;
@@ -1053,7 +1079,7 @@ async function stepResource(c: Ctx): Promise<Finding> {
         step,
         status: 'fail',
         cause: 'resource-metadata',
-        summary: `The 401 points resource_metadata at ${u}, which answers ${r.ok ? `HTTP ${r.status}` : r.error?.message} instead of JSON.`,
+        summary: `The 401 points resource_metadata at ${u}, which ${r.ok ? `answers HTTP ${r.status} instead of JSON` : `cannot be reached (${r.error?.message || r.error?.code})`}.`,
         why: 'When the challenge names a metadata URL, clients use only that URL and do not try the well-known paths. With nothing there, they treat your MCP origin as the authorization server, and sign-in opens <host>/authorize, which usually 404s.',
         fix: `Serve the protected resource metadata at ${u}, or point resource_metadata at the URL where it is served.`,
         hosts: ALL_HOSTS,
@@ -2355,7 +2381,7 @@ export async function runCheck(rawUrl: string, opts: CheckOptions = {}): Promise
   for (let i = 0; i < steps.length; i++) {
     const [id, fn] = steps[i];
     if (authSteps.has(id) && c.authRequired === false) {
-      add({ step: id, status: 'skip', summary: 'No sign-in required.' });
+      add(id === 'auth.challenge' ? await stepOpen(c) : { step: id, status: 'skip', summary: 'No sign-in required.' });
       continue;
     }
     if (id === 'redirect' && c.noRegister && c.clientMode !== 'manual') {

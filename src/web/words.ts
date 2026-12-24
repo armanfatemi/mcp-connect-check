@@ -444,6 +444,12 @@ const DRAFTS: Partial<Record<Cause, (c: Context) => Draft>> = {
     ...developer(c),
     ask: 'The MCP server accepts the connection, but answers tools/list with an error. This is often a lost session. Please make it answer without one, or share sessions between all instances.',
   }),
+  'sign-in-forced': (c) => ({
+    title: `${c.n} may ask you to sign in, although the server is open.`,
+    why: `Another program at ${c.host} offers a sign-in. ${c.n} finds it, and thinks that it belongs to this server too. If you can connect, there is nothing to do.`,
+    ...developer(c),
+    ask: `The MCP server is open, but ${c.host} also offers a sign-in for something else, and ${c.n} then asks for it. Please turn on sign-in for the MCP server too, or give it a hostname of its own.`,
+  }),
   capability: (c) => ({
     title: 'The server offers a feature that does not work.',
     why: c.f.status === 'warn' ? 'The tools work. A strict app may still see this as a fault.' : 'It says that it has the feature, and then gives an error when an app uses it. Some apps then give up on the whole server.',
@@ -475,6 +481,11 @@ function wellKnownClosed(c: Context): Draft {
   };
 }
 
+/** n8n and Home Assistant: the person who runs it can change it, and the recipe says where. */
+function ownSetting(c: Context, title: string): Draft {
+  return { title, why: `The program itself is fine. One of its settings, or the address you entered, keeps ${c.n} out.`, who: 'you', steps: ['Follow the exact change below. If someone else runs the program for you, send it to them.'] };
+}
+
 /** Findings that have no cause of their own. */
 function other(c: Context): Draft {
   const { f } = c;
@@ -498,7 +509,7 @@ const TO = { host: 'your web host', builder: 'whoever built your site', develope
 export function wordsFor(f: Finding, r: Report, stack: Stack, recipes: Recipe[]): Words {
   const u = new URL(r.url);
   const c: Context = { f, n: HOSTS[r.host].short, id: r.host, host: u.hostname, url: r.url, wellKnown: `${u.origin}/.well-known/`, wp: !!stack.wordpress, edge: stack.edge, recipe: recipes.find((x) => x.id)?.id, callback: callback(r) };
-  const { who, ask, ...draft } = (f.cause && DRAFTS[f.cause]?.(c)) ?? other(c);
+  const { who, ask, ...draft } = c.recipe === 'own-setting' ? ownSetting(c, recipes[0].title) : ((f.cause && DRAFTS[f.cause]?.(c)) ?? other(c));
   const elsewhere = ['ua-blocked', 'bot-challenge'].includes(f.cause ?? '') && blockedElsewhere(f, c.host);
   const to = elsewhere ? TO.signIn : c.recipe === 'wp-rest-closed' ? TO.builder : c.recipe === 'wp-no-sign-in' || f.cause === 'needs-client-id' || !toHost(who) ? TO.developer : TO.host;
   return { ...draft, who: WHO[elsewhere ? 'signIn' : who](c), letter: ask ? letter(r, to, ask, f.summary) : undefined };
